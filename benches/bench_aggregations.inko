@@ -48,8 +48,8 @@ fn setup_index(path: String) -> TantivyIndexManager {
         let fields = [
           ('subject', 'Email ${i}'),
           ('from', 'user${i % 100}@example.com'),
-          ('folder', folder),
-          ('label', label),
+          ('mailbox', folder),
+          ('labels', label),
           ('body', 'Content for email ${i}'),
         ]
 
@@ -78,7 +78,7 @@ fn bench_facet_by_folder {
   let mut i = 0
 
   while i < 10 {
-    let _ = manager.get_facet_counts('folder', '*')
+    let _ = manager.get_facet_counts('mailbox', '*')
 
     i = i + 1
   }
@@ -93,7 +93,7 @@ fn bench_facet_by_folder {
   while j < 200 {
     let start = Instant.new
 
-    match manager.get_facet_counts('folder', '*') {
+    match manager.get_facet_counts('mailbox', '*') {
       case Ok(_) -> {}
       case Error(e) -> Stdout.new.print('Error during benchmark: ${e}')
     }
@@ -125,7 +125,7 @@ fn bench_facet_by_label {
   let mut i = 0
 
   while i < 10 {
-    let _ = manager.get_facet_counts('label', '*')
+    let _ = manager.get_facet_counts('labels', '*')
 
     i = i + 1
   }
@@ -140,7 +140,7 @@ fn bench_facet_by_label {
   while j < 200 {
     let start = Instant.new
 
-    match manager.get_facet_counts('label', '*') {
+    match manager.get_facet_counts('labels', '*') {
       case Ok(_) -> {}
       case Error(e) -> Stdout.new.print('Error during benchmark: ${e}')
     }
@@ -219,7 +219,7 @@ fn bench_faceted_search {
   let mut i = 0
 
   while i < 10 {
-    let _ = manager.get_facet_counts('label', 'folder:folder5')
+    let _ = manager.get_facet_counts('labels', 'mailbox:folder5')
 
     i = i + 1
   }
@@ -234,7 +234,7 @@ fn bench_faceted_search {
   while j < 200 {
     let start = Instant.new
 
-    match manager.get_facet_counts('label', 'folder:folder5') {
+    match manager.get_facet_counts('labels', 'mailbox:folder5') {
       case Ok(_) -> {}
       case Error(e) -> Stdout.new.print('Error during benchmark: ${e}')
     }

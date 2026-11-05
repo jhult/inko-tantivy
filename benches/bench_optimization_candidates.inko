@@ -81,6 +81,10 @@ fn benchmark_batch_indexing(iterations: Int, warmup: Int) {
             let start = Instant.new
 
             let mut j = 0
+            let field_names = [
+              'subject', 'body', 'from', 'to', 'cc', 'message_id', 'account_id',
+              'mailbox', 'thread_id', 'attachments',
+            ]
 
             while j < 100 {
               let doc_id = 'doc-${i}-${j}'
@@ -88,8 +92,14 @@ fn benchmark_batch_indexing(iterations: Int, warmup: Int) {
               let mut fields = []
               let mut k = 0
 
-              while k < 10 {
-                fields.push(('field_${k}', 'value_${i}_${j}_${k}'))
+              while k < field_names.size {
+                match field_names.get(k) {
+                  case Ok(name) -> {
+                    fields.push((name.clone, 'value_${i}_${j}_${k}'))
+                  }
+                  case Error(_) -> {}
+                }
+
                 k = k + 1
               }
 
