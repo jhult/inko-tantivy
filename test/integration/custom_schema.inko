@@ -522,20 +522,13 @@ fn pub tests(t: mut Tests) {
 
     match manager.open {
       case Ok(_) -> {
-        # Non-boolean string for bool field
+        # Non-boolean string for bool field must be rejected rather than
+        # silently coerced to false.
         let fields = [('title', 'Test'), ('active', 'maybe')]
 
         match manager.add_doc('doc-1', fields) {
-          case Ok(_) -> {
-            # Should succeed - 'maybe' is treated as false (not 'true')
-            let _ = manager.commit
-
-            match manager.get_doc('doc-1') {
-              case Ok(_) -> t.true(true)
-              case Error(_) -> t.true(false)
-            }
-          }
-          case Error(_) -> t.true(false)
+          case Ok(_) -> t.true(false)
+          case Error(_) -> t.true(true)
         }
       }
       case Error(_) -> t.true(false)
@@ -600,6 +593,84 @@ fn pub tests(t: mut Tests) {
     }
 
     let _ = manager.close
+
+    cleanup_test_index(path)
+  })
+
+  t.test('Reopening an existing index uses its on-disk schema', fn (t) {
+    let path = temp_index_path('schema-reopen-001')
+    let schema_json = '{
+      "fields": [
+        {"name": "id", "type": "string", "indexed": true, "stored": true},
+        {"name": "title", "type": "text", "indexed": true, "stored": true},
+        {"name": "body", "type": "text", "indexed": true, "stored": true}
+      ]
+    }'
+
+    let config = match TantivyConfig.new(path) {
+      case Ok(c) -> c
+      case Error(_) -> {
+        cleanup_test_index(path)
+        t.true(false)
+        return
+      }
+    }
+
+    let config_with_schema = match config.with_schema_json(schema_json) {
+      case Ok(c) -> c
+      case Error(_) -> {
+        cleanup_test_index(path)
+        t.true(false)
+        return
+      }
+    }
+
+    let mut manager = TantivyIndexManager.new(config_with_schema)
+
+    match manager.open {
+      case Ok(_) -> {
+        let fields = [('title', 'Hello'), ('body', 'World')]
+
+        match manager.add_doc('doc-1', fields) {
+          case Ok(_) -> let _ = manager.commit
+          case Error(_) -> t.true(false)
+        }
+      }
+      case Error(_) -> t.true(false)
+    }
+
+    let _ = manager.close
+
+    # Reopen without specifying a schema. The index's stored schema must be
+    # used, and (with no configured default fields) all indexed text fields
+    # should be searched.
+    let reopen_config = match TantivyConfig.new(path) {
+      case Ok(c) -> c
+      case Error(_) -> {
+        cleanup_test_index(path)
+        t.true(false)
+        return
+      }
+    }
+
+    let mut reopened = TantivyIndexManager.new(reopen_config)
+
+    match reopened.open {
+      case Ok(_) -> {
+        match reopened.search('hello', 10, 0) {
+          case Ok(results) -> t.equal(results.size, 1)
+          case Error(_) -> t.true(false)
+        }
+
+        match reopened.get_doc('doc-1') {
+          case Ok(doc) -> t.true(doc.contains?('Hello'))
+          case Error(_) -> t.true(false)
+        }
+      }
+      case Error(_) -> t.true(false)
+    }
+
+    let _ = reopened.close
 
     cleanup_test_index(path)
   })
