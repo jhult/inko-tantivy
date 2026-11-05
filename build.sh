@@ -83,6 +83,11 @@ build_ffi() {
         return 1
     fi
 
+    if ! command -v cmake &> /dev/null; then
+        log_error "CMake is required to build zstd-sys (cmake feature)"
+        return 1
+    fi
+
     cd "${FFI_DIR}"
     cargo build --release
 

@@ -20,6 +20,10 @@ tantivy = "0.27"
 libc = "^0.2.191"
 regex = "1.13"
 
+# zstd-sys is used by Tantivy via zstd/zstd-safe. Depending on it directly lets
+# us select the CMake backend, which is what makes cross-compilation with
+# cargo-zigbuild work. Cargo feature unification applies these flags to the
+# single zstd-sys instance used by the whole build.
 [dependencies.zstd-sys]
 version = "2.1"
 default-features = false

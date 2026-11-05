@@ -137,6 +137,13 @@ The script follows shell best practices with strict error handling, proper quoti
 
 This library uses **cargo-zigbuild** for cross-platform builds, creating native libraries that run on Linux, macOS, and Windows.
 
+### Build Prerequisites
+
+- **Rust 1.88+** (Tantivy 0.27's minimum supported Rust version)
+- **CMake** — `zstd-sys` is built with its `cmake` feature, including for
+  cross-compilation
+- For cross-platform builds: **cargo-zigbuild** and **zig**
+
 ### Option 1: Build Script (Local Platform)
 
 ```bash
