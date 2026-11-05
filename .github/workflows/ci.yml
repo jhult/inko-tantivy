@@ -53,7 +53,7 @@ jobs:
 
       - name: Install cargo-audit
         run: |
-          cargo install cargo-audit
+          cargo install cargo-audit --locked
 
       - name: Run cargo-audit
         working-directory: native/tantivy-c
