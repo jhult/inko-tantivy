@@ -99,6 +99,85 @@ fn pub tests(t: mut Tests) {
     cleanup_test_index(path)
   })
 
+  # Aggregation must count every matching document, not just the top-N scored
+  # docs, and must count every value of multi-valued fields.
+  t.test('Aggregate counts all matches and multi-valued fields', fn (t) {
+    let path = temp_index_path('adv-agg-all')
+    let config = match TantivyConfig.new(path) {
+      case Ok(c) -> c
+      case Error(_) -> {
+        cleanup_test_index(path)
+        return
+      }
+    }
+    let mut manager = TantivyIndexManager.new(config)
+
+    match manager.open {
+      case Ok(_) -> {
+        let mut i = 0
+
+        while i < 100 {
+          let _ = manager.add_doc(
+            'multi-${i}',
+            [('labels', 'red'), ('labels', 'blue')],
+          )
+
+          i = i + 1
+        }
+
+        i = 0
+
+        while i < 50 {
+          let _ = manager.add_doc('single-${i}', [('labels', 'red')])
+
+          i = i + 1
+        }
+
+        let _ = manager.commit
+
+        # limit=1 only returns one bucket, but its count must still reflect all
+        # 150 matching documents.
+        match manager.aggregate_terms('labels', '*', 1) {
+          case Ok(results) -> {
+            t.equal(results.size, 1)
+
+            match results.get(0) {
+              case Ok(result) -> {
+                t.equal(result.key, 'red')
+                t.equal(result.count, 150)
+              }
+              case Error(_) -> t.true(false)
+            }
+          }
+          case Error(_) -> t.true(false)
+        }
+
+        match manager.aggregate_terms('labels', '*', 2) {
+          case Ok(results) -> {
+            t.equal(results.size, 2)
+
+            let mut blue_count = -1
+
+            for result in results.iter {
+              match result.key {
+                case 'blue' -> blue_count = result.count
+                case _ -> {}
+              }
+            }
+
+            t.equal(blue_count, 100)
+          }
+          case Error(_) -> t.true(false)
+        }
+      }
+      case Error(_) -> t.true(false)
+    }
+
+    let _ = manager.close
+
+    cleanup_test_index(path)
+  })
+
   # Test get_facet_counts (uses default limit)
   t.test('Get facet counts with default limit', fn (t) {
     let path = temp_index_path('adv-002')

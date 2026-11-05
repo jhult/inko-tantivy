@@ -6,11 +6,19 @@ use std::env;
 use std::fs;
 use std::fs::File;
 use std::io::Write;
+use std::mem::{offset_of, size_of};
 use std::path::PathBuf;
+
+mod ffi_layout {
+    include!("src/ffi_layout.rs");
+}
+
+use ffi_layout::*;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/lib.rs");
+    println!("cargo:rerun-if-changed=src/ffi_layout.rs");
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let mut inko_ffi_path = manifest_dir;
@@ -83,34 +91,63 @@ fn generate_ffi_constants(output_path: &PathBuf) {
     generate_struct_constants(
         &mut output,
         "Config",
-        40,
+        size_of::<TantivyConfig>(),
         &[
-            ("index_path", 0),
-            ("reader_memory_budget_bytes", 8),
-            ("writer_memory_budget_bytes", 16),
-            ("num_threads", 24),
-            ("schema_json", 32),
+            ("index_path", offset_of!(TantivyConfig, index_path)),
+            ("reader_memory_budget_bytes", offset_of!(TantivyConfig, reader_memory_budget_bytes)),
+            ("writer_memory_budget_bytes", offset_of!(TantivyConfig, writer_memory_budget_bytes)),
+            ("num_threads", offset_of!(TantivyConfig, num_threads)),
+            ("schema_json", offset_of!(TantivyConfig, schema_json)),
         ],
     );
 
     generate_struct_constants(
         &mut output,
         "Result",
-        24,
-        &[("doc_id", 0), ("score", 8), ("highlight", 16)],
+        size_of::<TantivyResult>(),
+        &[
+            ("doc_id", offset_of!(TantivyResult, doc_id)),
+            ("score", offset_of!(TantivyResult, score)),
+            ("highlight", offset_of!(TantivyResult, highlight)),
+        ],
     );
 
-    generate_struct_constants(&mut output, "AggregationResult", 16, &[("key", 0), ("count", 8)]);
+    generate_struct_constants(
+        &mut output,
+        "AggregationResult",
+        size_of::<TantivyAggregationResult>(),
+        &[
+            ("key", offset_of!(TantivyAggregationResult, key)),
+            ("count", offset_of!(TantivyAggregationResult, count)),
+        ],
+    );
 
-    generate_struct_constants(&mut output, "Suggestion", 16, &[("text", 0), ("score", 8)]);
+    generate_struct_constants(
+        &mut output,
+        "Suggestion",
+        size_of::<TantivySuggestion>(),
+        &[
+            ("text", offset_of!(TantivySuggestion, text)),
+            ("score", offset_of!(TantivySuggestion, score)),
+        ],
+    );
 
-    generate_struct_constants(&mut output, "Field", 16, &[("key", 0), ("value", 8)]);
+    generate_struct_constants(
+        &mut output,
+        "Field",
+        size_of::<DocField>(),
+        &[("key", offset_of!(DocField, key)), ("value", offset_of!(DocField, value))],
+    );
 
     generate_struct_constants(
         &mut output,
         "BatchDocument",
-        24,
-        &[("doc_id", 0), ("fields", 8), ("num_fields", 16)],
+        size_of::<BatchDocument>(),
+        &[
+            ("doc_id", offset_of!(BatchDocument, doc_id)),
+            ("fields", offset_of!(BatchDocument, fields)),
+            ("num_fields", offset_of!(BatchDocument, num_fields)),
+        ],
     );
 
     writeln!(output, "# Link to Tantivy C library").unwrap();

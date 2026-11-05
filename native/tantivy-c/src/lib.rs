@@ -22,14 +22,26 @@
 
 use libc::{c_char, c_int, size_t};
 use std::ffi::{CStr, CString};
-use std::mem::{self, offset_of};
 use std::path::Path;
 use std::slice;
 use std::sync::LazyLock;
 use tantivy::{
-    collector::TopDocs, query::QueryParser, schema::IndexRecordOption, schema::*, Index,
-    IndexReader, IndexWriter, ReloadPolicy,
+    aggregation::{
+        agg_req::{Aggregation, AggregationVariants, Aggregations},
+        agg_result::{AggregationResult, AggregationResults, BucketResult},
+        bucket::TermsAggregation,
+        AggregationCollector, Key,
+    },
+    collector::{DocSetCollector, TopDocs},
+    query::{BooleanQuery, PhrasePrefixQuery, QueryParser},
+    schema::IndexRecordOption,
+    schema::*,
+    tokenizer::RAW_TOKENIZER_NAME,
+    Index, IndexReader, IndexWriter, ReloadPolicy, Searcher,
 };
+
+// C ABI struct layouts shared with build.rs (single source of truth).
+include!("ffi_layout.rs");
 
 // Default search fields - single source of truth for field names
 const DEFAULT_SEARCH_FIELD_SUBJECT: &str = "subject";
@@ -43,6 +55,13 @@ const MAX_FIELD_VALUE_LENGTH: usize = 10 * 1024 * 1024; // 10MB per field
 const MAX_QUERY_LENGTH: usize = 10 * 1024; // 10KB query string
 const MAX_SEARCH_LIMIT: usize = 10000; // Maximum results per search
 const MAX_DOC_ID_LENGTH: usize = 1024; // Must match src/input_validation.inko
+
+// Maximum number of document IDs accepted by the batch get/delete APIs.
+const MAX_BATCH_DOCS: usize = MAX_SEARCH_LIMIT;
+
+// Upper bound on the number of matching documents scanned by the fallback
+// aggregation path (used for fields that are not fast fields).
+const MAX_AGGREGATION_DOCS: usize = 1_000_000;
 
 // Tantivy stores documents in 16KB decompressed blocks. The Inko-side reader
 // memory budget is translated into a doc-store cache size (in blocks).
@@ -114,120 +133,6 @@ fn resolve_default_search_fields(schema: &Schema, requested: &[String]) -> Vec<F
     fields
 }
 
-// Configuration structure
-#[repr(C)]
-pub struct TantivyConfig {
-    pub index_path: *const c_char,
-    pub reader_memory_budget_bytes: usize,
-    pub writer_memory_budget_bytes: usize,
-    pub num_threads: usize,
-    // JSON string defining schema fields. If NULL, uses default email schema.
-    // Format: {"fields": [{"name": "field_name", "type": "text|string|u64|i64|f64|bool", "indexed": true, "stored": true}], "default_search_fields": ["field1", "field2"]}
-    pub schema_json: *const c_char,
-}
-
-const _: () = {
-    assert!(mem::size_of::<TantivyConfig>() == 40, "TantivyConfig size mismatch");
-    assert!(offset_of!(TantivyConfig, index_path) == 0, "TantivyConfig index_path offset mismatch");
-    assert!(
-        offset_of!(TantivyConfig, reader_memory_budget_bytes) == 8,
-        "TantivyConfig reader_memory_budget_bytes offset mismatch"
-    );
-    assert!(
-        offset_of!(TantivyConfig, writer_memory_budget_bytes) == 16,
-        "TantivyConfig writer_memory_budget_bytes offset mismatch"
-    );
-    assert!(
-        offset_of!(TantivyConfig, num_threads) == 24,
-        "TantivyConfig num_threads offset mismatch"
-    );
-    assert!(
-        offset_of!(TantivyConfig, schema_json) == 32,
-        "TantivyConfig schema_json offset mismatch"
-    );
-};
-
-// Document field structure
-#[repr(C)]
-pub struct DocField {
-    pub key: *const c_char,
-    pub value: *const c_char,
-}
-
-const _: () = {
-    assert!(mem::size_of::<DocField>() == 16, "DocField size mismatch");
-    assert!(offset_of!(DocField, key) == 0, "DocField key offset mismatch");
-    assert!(offset_of!(DocField, value) == 8, "DocField value offset mismatch");
-};
-
-// Batch document structure
-#[repr(C)]
-pub struct BatchDocument {
-    pub doc_id: *const c_char,
-    pub fields: *const DocField,
-    pub num_fields: size_t,
-}
-
-const _: () = {
-    assert!(mem::size_of::<BatchDocument>() == 24, "BatchDocument size mismatch");
-    assert!(offset_of!(BatchDocument, doc_id) == 0, "BatchDocument doc_id offset mismatch");
-    assert!(offset_of!(BatchDocument, fields) == 8, "BatchDocument fields offset mismatch");
-    assert!(
-        offset_of!(BatchDocument, num_fields) == 16,
-        "BatchDocument num_fields offset mismatch"
-    );
-};
-
-// Search result structure
-#[repr(C)]
-pub struct TantivyResult {
-    pub doc_id: *mut c_char,
-    pub score: f32,
-    pub highlight: *mut c_char,
-}
-
-const _: () = {
-    assert!(mem::size_of::<TantivyResult>() == 24, "TantivyResult size mismatch");
-    assert!(offset_of!(TantivyResult, doc_id) == 0, "TantivyResult doc_id offset mismatch");
-    assert!(offset_of!(TantivyResult, score) == 8, "TantivyResult score offset mismatch");
-    assert!(offset_of!(TantivyResult, highlight) == 16, "TantivyResult highlight offset mismatch");
-};
-
-// Aggregation result structure
-#[repr(C)]
-pub struct TantivyAggregationResult {
-    pub key: *mut c_char,
-    pub count: u64,
-}
-
-const _: () = {
-    assert!(
-        mem::size_of::<TantivyAggregationResult>() == 16,
-        "TantivyAggregationResult size mismatch"
-    );
-    assert!(
-        offset_of!(TantivyAggregationResult, key) == 0,
-        "TantivyAggregationResult key offset mismatch"
-    );
-    assert!(
-        offset_of!(TantivyAggregationResult, count) == 8,
-        "TantivyAggregationResult count offset mismatch"
-    );
-};
-
-// Suggestion result structure
-#[repr(C)]
-pub struct TantivySuggestion {
-    pub text: *mut c_char,
-    pub score: f32,
-}
-
-const _: () = {
-    assert!(mem::size_of::<TantivySuggestion>() == 16, "TantivySuggestion size mismatch");
-    assert!(offset_of!(TantivySuggestion, text) == 0, "TantivySuggestion text offset mismatch");
-    assert!(offset_of!(TantivySuggestion, score) == 8, "TantivySuggestion score offset mismatch");
-};
-
 // Schema configuration structures for JSON parsing
 #[derive(serde::Deserialize)]
 struct SchemaConfig {
@@ -249,6 +154,37 @@ struct FieldConfig {
 
 fn default_true() -> bool {
     true
+}
+
+// Build text options with a raw fast field so terms aggregations can use the
+// efficient fast-field path. The fast-field tokenizer is independent from the
+// tokenizer used for the inverted index.
+fn text_field_options(indexed: bool, stored: bool, indexing: TextOptions) -> TextOptions {
+    let mut options = TextOptions::default();
+
+    if stored {
+        options = options | STORED;
+    }
+
+    if indexed {
+        options = options | indexing;
+    }
+
+    options.set_fast(RAW_TOKENIZER_NAME)
+}
+
+fn numeric_field_options(indexed: bool, stored: bool) -> NumericOptions {
+    let mut options = NumericOptions::default();
+
+    if indexed {
+        options = options.set_indexed();
+    }
+
+    if stored {
+        options = options.set_stored();
+    }
+
+    options.set_fast()
 }
 
 const MAX_SCHEMA_FIELDS: usize = 100;
@@ -295,64 +231,36 @@ fn build_schema_from_json(json_str: &str) -> Result<(Schema, Vec<String>), Strin
         }
         field_names.insert(field.name.clone());
 
-        let mut options = tantivy::schema::TextOptions::default();
-
-        if field.stored {
-            options = options | STORED;
-        }
-
         match field.field_type.as_str() {
             "text" => {
-                if field.indexed {
-                    options = options | TEXT;
-                }
-                schema_builder.add_text_field(&field.name, options);
+                schema_builder.add_text_field(
+                    &field.name,
+                    text_field_options(field.indexed, field.stored, TEXT),
+                );
             }
             "string" => {
-                if field.indexed {
-                    options = options | STRING;
-                }
-                schema_builder.add_text_field(&field.name, options);
+                schema_builder.add_text_field(
+                    &field.name,
+                    text_field_options(field.indexed, field.stored, STRING),
+                );
             }
             "u64" => {
-                let mut num_options = tantivy::schema::NumericOptions::default();
-                if field.indexed {
-                    num_options = num_options.set_indexed();
-                }
-                if field.stored {
-                    num_options = num_options.set_stored();
-                }
-                schema_builder.add_u64_field(&field.name, num_options);
+                schema_builder
+                    .add_u64_field(&field.name, numeric_field_options(field.indexed, field.stored));
             }
             "i64" => {
-                let mut num_options = tantivy::schema::NumericOptions::default();
-                if field.indexed {
-                    num_options = num_options.set_indexed();
-                }
-                if field.stored {
-                    num_options = num_options.set_stored();
-                }
-                schema_builder.add_i64_field(&field.name, num_options);
+                schema_builder
+                    .add_i64_field(&field.name, numeric_field_options(field.indexed, field.stored));
             }
             "f64" => {
-                let mut num_options = tantivy::schema::NumericOptions::default();
-                if field.indexed {
-                    num_options = num_options.set_indexed();
-                }
-                if field.stored {
-                    num_options = num_options.set_stored();
-                }
-                schema_builder.add_f64_field(&field.name, num_options);
+                schema_builder
+                    .add_f64_field(&field.name, numeric_field_options(field.indexed, field.stored));
             }
             "bool" => {
-                let mut num_options = tantivy::schema::NumericOptions::default();
-                if field.indexed {
-                    num_options = num_options.set_indexed();
-                }
-                if field.stored {
-                    num_options = num_options.set_stored();
-                }
-                schema_builder.add_bool_field(&field.name, num_options);
+                schema_builder.add_bool_field(
+                    &field.name,
+                    numeric_field_options(field.indexed, field.stored),
+                );
             }
             _ => {
                 return Err(format!(
@@ -386,36 +294,40 @@ fn build_schema_from_json(json_str: &str) -> Result<(Schema, Vec<String>), Strin
 fn email_schema() -> Schema {
     let mut schema_builder = Schema::builder();
 
+    let exact_text = || text_field_options(true, true, STRING);
+    let searchable_text = || text_field_options(true, true, TEXT);
+    let numeric = || numeric_field_options(true, true);
+
     // Primary key and identification
-    schema_builder.add_text_field("id", STRING | STORED);
-    schema_builder.add_text_field("account_id", STRING | STORED);
-    schema_builder.add_text_field("mailbox", STRING | STORED);
-    schema_builder.add_text_field("message_id", STRING | STORED);
+    schema_builder.add_text_field("id", exact_text());
+    schema_builder.add_text_field("account_id", exact_text());
+    schema_builder.add_text_field("mailbox", exact_text());
+    schema_builder.add_text_field("message_id", exact_text());
 
     // Full-text searchable fields (default search fields)
-    schema_builder.add_text_field(DEFAULT_SEARCH_FIELD_SUBJECT, TEXT | STORED);
-    schema_builder.add_text_field(DEFAULT_SEARCH_FIELD_BODY, TEXT | STORED);
+    schema_builder.add_text_field(DEFAULT_SEARCH_FIELD_SUBJECT, searchable_text());
+    schema_builder.add_text_field(DEFAULT_SEARCH_FIELD_BODY, searchable_text());
 
     // Email metadata
-    schema_builder.add_text_field("from", STRING | STORED);
-    schema_builder.add_text_field("to", STRING | STORED);
-    schema_builder.add_text_field("cc", STRING | STORED);
+    schema_builder.add_text_field("from", exact_text());
+    schema_builder.add_text_field("to", exact_text());
+    schema_builder.add_text_field("cc", exact_text());
 
     // Date and size for range queries
-    schema_builder.add_u64_field("date", INDEXED | STORED);
-    schema_builder.add_u64_field("size", INDEXED | STORED);
+    schema_builder.add_u64_field("date", numeric());
+    schema_builder.add_u64_field("size", numeric());
 
     // Flags and labels (faceted)
-    schema_builder.add_text_field("flags", STRING | STORED);
-    schema_builder.add_text_field("labels", STRING | STORED);
+    schema_builder.add_text_field("flags", exact_text());
+    schema_builder.add_text_field("labels", exact_text());
 
     // Threading support
-    schema_builder.add_text_field("thread_id", STRING | STORED);
-    schema_builder.add_text_field("in_reply_to", STRING | STORED);
-    schema_builder.add_text_field("references", TEXT | STORED);
+    schema_builder.add_text_field("thread_id", exact_text());
+    schema_builder.add_text_field("in_reply_to", exact_text());
+    schema_builder.add_text_field("references", searchable_text());
 
     // Attachments
-    schema_builder.add_text_field("attachments", STRING | STORED);
+    schema_builder.add_text_field("attachments", exact_text());
 
     schema_builder.build()
 }
@@ -453,29 +365,6 @@ fn string_to_c_string(s: &str) -> *mut c_char {
         Ok(c_str) => c_str.into_raw(),
         Err(_) => std::ptr::null_mut(),
     }
-}
-
-// Helper: Escape special characters in query strings to prevent query injection
-//
-// NOTE: This function is duplicated in src/tantivy/query_builder.inko
-// Both versions must be kept in sync. Any changes to the special character
-// list must be applied to both locations.
-//
-// Current escaped set (must match query_builder.inko::is_special_char):
-//   " ' + - ( ) [ ] : * ? \ space ^ ~ { } | !
-fn escape_query_string(s: &str) -> String {
-    let mut result = String::with_capacity(s.len() * 2);
-    for c in s.chars() {
-        match c {
-            '"' | '\'' | '+' | '-' | '(' | ')' | '[' | ']' | ':' | '*' | '?' | '\\' | ' ' | '^'
-            | '~' | '{' | '}' | '|' | '!' => {
-                result.push('\\');
-                result.push(c);
-            }
-            _ => result.push(c),
-        }
-    }
-    result
 }
 
 // Helper: Add a field to a document with proper type handling
@@ -717,6 +606,121 @@ fn document_to_json_map(
     }
 
     json_map
+}
+
+// Convert a terms-aggregation bucket key into the string form used by the FFI.
+fn aggregation_key_from_bucket(bucket: &tantivy::aggregation::agg_result::BucketEntry) -> String {
+    if let Some(text) = &bucket.key_as_string {
+        return text.clone();
+    }
+
+    match &bucket.key {
+        Key::Str(value) => value.clone(),
+        Key::I64(value) => value.to_string(),
+        Key::U64(value) => value.to_string(),
+        Key::F64(value) => value.to_string(),
+    }
+}
+
+// Aggregate terms using Tantivy's fast-field terms aggregation.
+//
+// This path is used when the field is configured as a fast field. It is exact
+// across segments and counts multi-valued fields correctly.
+fn aggregate_terms_fast(
+    searcher: &Searcher,
+    query: &dyn tantivy::query::Query,
+    field_name: &str,
+    limit: usize,
+) -> tantivy::Result<Vec<(String, u64)>> {
+    let limit_u32 = limit.min(u32::MAX as usize) as u32;
+
+    let terms = TermsAggregation {
+        field: field_name.to_string(),
+        size: Some(limit_u32),
+        segment_size: Some(limit_u32.saturating_mul(2)),
+        ..Default::default()
+    };
+
+    let mut aggs = Aggregations::default();
+    aggs.insert(
+        "terms".to_string(),
+        Aggregation {
+            agg: AggregationVariants::Terms(terms),
+            sub_aggregation: Aggregations::default(),
+        },
+    );
+
+    let collector = AggregationCollector::from_aggs(aggs, Default::default());
+    let results: AggregationResults = searcher.search(query, &collector)?;
+
+    let mut output = Vec::new();
+
+    if let Some(AggregationResult::BucketResult(BucketResult::Terms { buckets, .. })) =
+        results.0.get("terms")
+    {
+        output.reserve(buckets.len());
+
+        for bucket in buckets {
+            output.push((aggregation_key_from_bucket(bucket), bucket.doc_count));
+        }
+    }
+
+    Ok(output)
+}
+
+// Aggregate terms by scanning every matching document.
+//
+// This fallback is used for fields that are not fast fields (including indexes
+// created before fast fields were enabled). It counts all matching documents and
+// all values of multi-valued fields, rather than only the top-N scored docs.
+fn aggregate_terms_scan(
+    searcher: &Searcher,
+    query: &dyn tantivy::query::Query,
+    field: Field,
+    limit: usize,
+) -> tantivy::Result<Vec<(String, u64)>> {
+    let docs = searcher.search(query, &DocSetCollector)?;
+
+    if docs.len() > MAX_AGGREGATION_DOCS {
+        return Err(tantivy::TantivyError::InvalidArgument(format!(
+            "Aggregation matched {} documents, exceeding the maximum of {}",
+            docs.len(),
+            MAX_AGGREGATION_DOCS
+        )));
+    }
+
+    let mut counter: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+
+    for address in docs {
+        let doc = searcher.doc::<tantivy::TantivyDocument>(address)?;
+
+        for value in doc.get_all(field) {
+            let key = if let Some(value) = value.as_str() {
+                value.to_string()
+            } else if let Some(value) = value.as_i64() {
+                value.to_string()
+            } else if let Some(value) = value.as_u64() {
+                value.to_string()
+            } else if let Some(value) = value.as_f64() {
+                value.to_string()
+            } else if let Some(value) = value.as_bool() {
+                value.to_string()
+            } else {
+                continue;
+            };
+
+            *counter.entry(key).or_insert(0) += 1;
+        }
+    }
+
+    let mut results: Vec<(String, u64)> = counter.into_iter().collect();
+    results.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+
+    if limit > 0 && results.len() > limit {
+        results.truncate(limit);
+    }
+
+    Ok(results)
 }
 
 // Open or create a Tantivy index
@@ -1211,6 +1215,14 @@ pub unsafe extern "C" fn tantivy_index_delete_docs(
 
     if doc_ids.is_null() {
         *error_out = create_error_string("doc_ids array is null");
+        return -1;
+    }
+
+    if num_ids > MAX_BATCH_DOCS {
+        *error_out = create_error_string(&format!(
+            "Too many document IDs: {} exceeds maximum of {}",
+            num_ids, MAX_BATCH_DOCS
+        ));
         return -1;
     }
 
@@ -1709,8 +1721,15 @@ pub unsafe extern "C" fn tantivy_index_get_docs(
         return std::ptr::null_mut();
     }
 
+    if num_ids > MAX_BATCH_DOCS {
+        *error_out = create_error_string(&format!(
+            "Too many document IDs: {} exceeds maximum of {}",
+            num_ids, MAX_BATCH_DOCS
+        ));
+        return std::ptr::null_mut();
+    }
+
     let ids_slice = slice::from_raw_parts(doc_ids, num_ids);
-    let mut results = Vec::new();
 
     let id_field = match wrapper.schema.get_field("id") {
         Ok(field) => field,
@@ -1720,46 +1739,69 @@ pub unsafe extern "C" fn tantivy_index_get_docs(
         }
     };
 
-    let searcher = wrapper.reader.searcher();
+    // Collect valid IDs and build a single term-set query. Invalid IDs are
+    // represented as None so the output preserves the caller's ordering.
+    let mut parsed_ids: Vec<Option<String>> = Vec::with_capacity(num_ids);
+    let mut terms = Vec::with_capacity(num_ids);
 
     for &id_ptr in ids_slice {
-        let id_str = match c_str_to_string(id_ptr) {
-            Ok(id) => id,
-            Err(_) => {
-                results.push(std::ptr::null_mut());
-                continue;
+        match c_str_to_string(id_ptr) {
+            Ok(id) if !id.is_empty() && id.len() <= MAX_DOC_ID_LENGTH => {
+                terms.push(tantivy::Term::from_field_text(id_field, &id));
+                parsed_ids.push(Some(id));
             }
-        };
+            _ => parsed_ids.push(None),
+        }
+    }
 
-        // Use Term-based query to prevent query injection (CWE-943)
-        let term_query = tantivy::query::TermQuery::new(
-            tantivy::Term::from_field_text(id_field, &id_str),
-            IndexRecordOption::Basic,
-        );
+    let searcher = wrapper.reader.searcher();
+    let mut documents: std::collections::HashMap<String, String> =
+        std::collections::HashMap::with_capacity(terms.len());
 
-        let top_docs = match searcher.search(&term_query, &TopDocs::with_limit(1).order_by_score())
-        {
-            Ok(docs) => docs,
-            Err(_) => {
-                results.push(std::ptr::null_mut());
-                continue;
-            }
-        };
+    if !terms.is_empty() {
+        // One search for the whole batch instead of one search per ID.
+        let query = BooleanQuery::new_multiterms_query(terms);
 
-        let mut json_str = std::ptr::null_mut();
-        for (_score, doc_address) in top_docs.iter() {
-            if let Ok(retrieved_doc) = searcher.doc::<tantivy::TantivyDocument>(*doc_address) {
-                // Convert document to JSON map (without score)
-                let json_map = document_to_json_map(&retrieved_doc, &wrapper.schema, None);
+        match searcher.search(&query, &DocSetCollector) {
+            Ok(addresses) => {
+                for address in addresses {
+                    let Ok(retrieved_doc) = searcher.doc::<tantivy::TantivyDocument>(address)
+                    else {
+                        continue;
+                    };
 
-                if let Ok(j) = serde_json::to_string(&json_map) {
-                    json_str = string_to_c_string(&j)
+                    let Some(id_value) = retrieved_doc.get_first(id_field) else {
+                        continue;
+                    };
+
+                    let Some(id_str) = id_value.as_str() else {
+                        continue;
+                    };
+
+                    // Convert document to JSON map (without score)
+                    let json_map = document_to_json_map(&retrieved_doc, &wrapper.schema, None);
+
+                    if let Ok(json) = serde_json::to_string(&json_map) {
+                        documents.insert(id_str.to_string(), json);
+                    }
                 }
             }
+            Err(e) => {
+                *error_out = create_error_string(&format!("Batch get failed: {}", e));
+                return std::ptr::null_mut();
+            }
         }
-
-        results.push(json_str);
     }
+
+    // Produce one C string per requested ID so duplicate IDs do not share
+    // ownership and can be freed independently.
+    let results: Vec<*mut c_char> = parsed_ids
+        .into_iter()
+        .map(|id| match id.and_then(|id| documents.get(&id)) {
+            Some(json) => string_to_c_string(json),
+            None => std::ptr::null_mut(),
+        })
+        .collect();
 
     // Transfer ownership to C as a boxed slice
     // The caller MUST call tantivy_docs_array_free() to avoid memory leaks
@@ -1869,33 +1911,39 @@ pub unsafe extern "C" fn tantivy_aggregate_terms(
 
     let searcher = wrapper.reader.searcher();
 
-    let search_limit = if limit == 0 { 10000 } else { limit };
-    let mut counter: std::collections::HashMap<String, u64> =
-        std::collections::HashMap::with_capacity(search_limit);
-    match searcher.search(&parsed_query, &TopDocs::with_limit(search_limit).order_by_score()) {
-        Ok(top_docs) => {
-            for (_score, doc_address) in top_docs.iter() {
-                if let Ok(retrieved_doc) = searcher.doc::<tantivy::TantivyDocument>(*doc_address) {
-                    if let Some(field_value) = retrieved_doc.get_first(field) {
-                        if let Some(value) = field_value.as_str() {
-                            *counter.entry(value.to_string()).or_insert(0) += 1;
-                        }
-                    }
-                }
+    // A limit of 0 keeps the historical "all buckets up to the maximum" behaviour.
+    let bucket_limit = if limit == 0 { MAX_SEARCH_LIMIT } else { limit };
+
+    // Use Tantivy's fast-field terms aggregation when available; otherwise scan
+    // all matching documents so counts are not limited to the top-N scored docs.
+    let entry = wrapper.schema.get_field_entry(field);
+    let use_fast = entry.is_fast()
+        && matches!(
+            entry.field_type(),
+            FieldType::Str(_)
+                | FieldType::U64(_)
+                | FieldType::I64(_)
+                | FieldType::F64(_)
+                | FieldType::Bool(_)
+        );
+
+    let mut_results = if use_fast {
+        match aggregate_terms_fast(&searcher, parsed_query.as_ref(), &field_str, bucket_limit) {
+            Ok(results) => results,
+            Err(e) => {
+                *error_out = create_error_string(&format!("Aggregation failed: {}", e));
+                return -1;
             }
         }
-        Err(e) => {
-            *error_out = create_error_string(&format!("Search failed: {}", e));
-            return -1;
+    } else {
+        match aggregate_terms_scan(&searcher, parsed_query.as_ref(), field, bucket_limit) {
+            Ok(results) => results,
+            Err(e) => {
+                *error_out = create_error_string(&format!("Aggregation failed: {}", e));
+                return -1;
+            }
         }
-    }
-
-    let mut mut_results: Vec<(String, u64)> = counter.into_iter().collect();
-    mut_results.sort_by_key(|entry| std::cmp::Reverse(entry.1));
-
-    if limit > 0 && mut_results.len() > limit {
-        mut_results.truncate(limit);
-    }
+    };
 
     let results: Vec<TantivyAggregationResult> = mut_results
         .into_iter()
@@ -2015,21 +2063,33 @@ pub unsafe extern "C" fn tantivy_autocomplete(
         return -1;
     }
 
-    // Escape prefix string to prevent query injection (CWE-78)
-    let escaped_prefix = escape_query_string(&prefix_str);
+    // Build a prefix query directly instead of routing a wildcard through the
+    // QueryParser. PhrasePrefixQuery handles tokenized fields correctly and
+    // avoids the parsing issues that wildcard queries have on text fields.
+    let normalized_prefix = match wrapper.schema.get_field_entry(field_entry).field_type() {
+        FieldType::Str(options) => {
+            let is_raw = options
+                .get_indexing_options()
+                .map(|indexing| indexing.tokenizer() == RAW_TOKENIZER_NAME)
+                .unwrap_or(true);
 
-    // Use wildcard query for efficient prefix matching (better than exact TermQuery for autocomplete)
-    // The wildcard character (*) is appended AFTER escaping to maintain prefix functionality
-    let query_str = format!("{}:{}*", field_str, escaped_prefix);
+            if is_raw {
+                prefix_str.clone()
+            } else {
+                prefix_str.to_lowercase()
+            }
+        }
+        _ => {
+            *error_out = create_error_string("Autocomplete requires a text or string field");
+            return -1;
+        }
+    };
 
-    // Use cached QueryParser with lenient parsing (supports field-specific queries)
-    let query_parser = &wrapper.query_parser;
-    let (prefix_query, errors) = query_parser.parse_query_lenient(&query_str);
-
-    // Log parse errors for debugging but continue with the partial query
-    if !errors.is_empty() && error_logging_enabled() {
-        eprintln!("Autocomplete parse warnings for '{}': {:?}", query_str, errors);
-    }
+    let mut prefix_query = PhrasePrefixQuery::new(vec![tantivy::Term::from_field_text(
+        field_entry,
+        &normalized_prefix,
+    )]);
+    prefix_query.set_max_expansions((limit as u32).saturating_mul(10).clamp(50, 10_000));
 
     let searcher = wrapper.reader.searcher();
     let top_docs =
@@ -2239,6 +2299,7 @@ pub unsafe extern "C" fn tantivy_ping() -> isize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::mem::{self, offset_of};
 
     #[test]
     fn print_ffi_struct_layouts() {
@@ -2456,5 +2517,41 @@ mod tests {
         assert!(add_field_to_doc(&mut doc, &schema, "active", "maybe", None).is_err());
         assert!(add_field_to_doc(&mut doc, &schema, "active", "TRUE", None).is_ok());
         assert!(add_field_to_doc(&mut doc, &schema, "active", "0", None).is_ok());
+    }
+
+    #[test]
+    fn test_aggregate_terms_scan_counts_all_and_multi_valued() {
+        let mut builder = Schema::builder();
+        builder.add_text_field("labels", STRING | STORED); // deliberately not fast
+        let schema = builder.build();
+        let index = Index::create_in_ram(schema.clone());
+        let mut writer = index.writer(50_000_000).unwrap();
+        let field = schema.get_field("labels").unwrap();
+
+        for _ in 0..10 {
+            let mut doc = tantivy::doc!();
+            doc.add_text(field, "red");
+            doc.add_text(field, "blue");
+            writer.add_document(doc).unwrap();
+        }
+
+        for _ in 0..5 {
+            let mut doc = tantivy::doc!();
+            doc.add_text(field, "red");
+            writer.add_document(doc).unwrap();
+        }
+
+        writer.commit().unwrap();
+
+        let reader = index.reader().unwrap();
+        let searcher = reader.searcher();
+
+        let results = aggregate_terms_scan(&searcher, &tantivy::query::AllQuery, field, 2).unwrap();
+
+        assert_eq!(results, vec![("red".to_string(), 15), ("blue".to_string(), 10)]);
+
+        let top = aggregate_terms_scan(&searcher, &tantivy::query::AllQuery, field, 1).unwrap();
+
+        assert_eq!(top, vec![("red".to_string(), 15)]);
     }
 }
