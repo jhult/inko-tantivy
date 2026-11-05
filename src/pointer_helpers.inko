@@ -2,9 +2,9 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 #
-# Pointer Helper Functions for Inko 0.19.1
+# Pointer Helper Functions for Inko 0.21.1
 #
-# Provides helpers for pointer operations with proper Inko 0.19.1 API:
+# Provides helpers for pointer operations with proper Inko 0.21.1 API:
 # - Pointer arithmetic using Int casting
 # - Reading/writing multi-byte values (usizes)
 # - Null pointer checks
@@ -33,7 +33,7 @@ fn pub pointer_to_int(ptr: Pointer[Uint8]) -> Int {
 }
 
 # Pointer arithmetic: add offset bytes to pointer
-# In Inko 0.19.1, you must cast to Int, add offset, then cast back
+# In Inko 0.21.1, you must cast to Int, add offset, then cast back
 fn pub pointer_offset(ptr: Pointer[Uint8], offset: Int) -> Pointer[Uint8] {
   ((ptr as Int) + offset) as Pointer[Uint8]
 }

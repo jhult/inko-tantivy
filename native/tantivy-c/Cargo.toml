@@ -16,12 +16,12 @@ name = "tantivy_c"
 crate-type = ["cdylib"]
 
 [dependencies]
-tantivy = "0.26"
-libc = "^0.2.184"
-regex = "1.12"
+tantivy = "0.27"
+libc = "^0.2.191"
+regex = "1.13"
 
 [dependencies.zstd-sys]
-version = "2"
+version = "2.1"
 default-features = false
 features = ["cmake", "legacy", "zdict_builder", "experimental"]
 
@@ -31,6 +31,3 @@ features = ["derive"]
 
 [dependencies.serde_json]
 version = "1.0"
-
-[patch.crates-io]
-zstd-sys = { git = "https://github.com/jhult/zstd-rs.git", branch = "feat/cmake" }

@@ -10,6 +10,9 @@
 native/tantivy-c/target
 *.dylib
 
+# Generated benchmark output
+/benchmarks
+
 # macOS
 .DS_Store
 
