@@ -5,11 +5,11 @@
 import std.stdio (Stdout)
 
 type pub BenchmarkStats {
-  let @name: String
-  let @iterations: Int
-  let @warmup_runs: Int
-  let mut @total_duration_ns: Int
-  let mut @durations: Array[Int]
+  let pub @name: String
+  let pub @iterations: Int
+  let pub @warmup_runs: Int
+  let pub mut @total_duration_ns: Int
+  let pub mut @durations: Array[Int]
 }
 
 impl BenchmarkStats {
@@ -25,6 +25,18 @@ impl BenchmarkStats {
       total_duration_ns: 0,
       durations: [],
     )
+  }
+
+  # Record a single measured duration (in nanoseconds)
+  fn pub mut record(duration_ns: Int) {
+    @total_duration_ns = @total_duration_ns + duration_ns
+    @durations.push(duration_ns)
+  }
+
+  # Replace all recorded durations at once
+  fn pub mut set_results(total_duration_ns: Int, durations: Array[Int]) {
+    @total_duration_ns = total_duration_ns
+    @durations = durations
   }
 
   fn pub mean -> Int {
@@ -159,8 +171,11 @@ fn pub sqrt(n: Float) -> Float {
   let mut x = n
   let mut i = 0
 
-  while i < 20 {
-    x = (x + n / x) / 2.0
+  # Newton's method needs enough iterations to converge for large values.
+  # Starting from n, each step roughly halves x until it approaches sqrt(n),
+  # so a fixed 20 iterations is not sufficient for large variances.
+  while i < 100 {
+    x = ((x + (n / x)) / 2.0)
     i = i + 1
   }
 

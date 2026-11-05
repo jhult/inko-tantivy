@@ -8,7 +8,7 @@ import benchmark_stats (BenchmarkStats)
 import memory_tracker (MemoryTracker)
 import std.fs.path (Path)
 import std.stdio (Stdout)
-import std.time (Duration, Instant)
+import std.time (Instant)
 import tantivy.index_manager (TantivyIndexManager)
 import tantivy.query_builder (TantivyQueryBuilder)
 import tantivy.types (TantivyConfig)
@@ -23,7 +23,7 @@ let BENCH_PATHS = [
 
 # Cleanup benchmark index directories
 fn cleanup_benchmark_indexes {
-  for path in BENCH_PATHS {
+  for path in BENCH_PATHS.iter {
     let p = Path.new(path)
     let _ = p.remove_directory_all
   }
@@ -33,7 +33,7 @@ fn setup_index(path: String) -> TantivyIndexManager {
   let config = match TantivyConfig.new(path) {
     case Ok(c) -> c
     case Error(e) -> {
-      Stdout.new.print('Failed to create config: ${e}')
+      let _ = Stdout.new.print('Failed to create config: ${e}')
       panic('Config error')
     }
   }
@@ -63,7 +63,7 @@ fn setup_index(path: String) -> TantivyIndexManager {
       manager
     }
     case Error(e) -> {
-      Stdout.new.print('Failed to setup index: ${e}')
+      let _ = Stdout.new.print('Failed to setup index: ${e}')
       manager
     }
   }
@@ -72,8 +72,8 @@ fn setup_index(path: String) -> TantivyIndexManager {
 fn bench_simple_search {
   let manager = setup_index('/tmp/bench-simple-search')
 
-  Stdout.new.print('Running: Simple term search')
-  Stdout.new.print('Warmup runs: 10')
+  let _ = Stdout.new.print('Running: Simple term search')
+  let _ = Stdout.new.print('Warmup runs: 10')
 
   let mut i = 0
 
@@ -83,8 +83,8 @@ fn bench_simple_search {
     i = i + 1
   }
 
-  Stdout.new.print('Benchmark runs: 500')
-  Stdout.new.print('')
+  let _ = Stdout.new.print('Benchmark runs: 500')
+  let _ = Stdout.new.print('')
 
   let mut durations = []
   let mut total_duration_ns = 0
@@ -110,8 +110,7 @@ fn bench_simple_search {
 
   let mut stats = BenchmarkStats.new('Simple term search', 500, 10)
 
-  stats.total_duration_ns = total_duration_ns
-  stats.durations = durations
+  stats.set_results(total_duration_ns, durations)
   stats.print_results
 
   let mut tracker = MemoryTracker.new('Simple term search')
@@ -126,8 +125,8 @@ fn bench_simple_search {
 
   tracker.stop
 
-  Stdout.new.print('')
-  Stdout.new.print('Memory allocations:')
+  let _ = Stdout.new.print('')
+  let _ = Stdout.new.print('Memory allocations:')
   tracker.print_summary
 
   let _ = manager.close
@@ -136,8 +135,8 @@ fn bench_simple_search {
 fn bench_complex_search {
   let manager = setup_index('/tmp/bench-complex-search')
 
-  Stdout.new.print('Running: Complex query search')
-  Stdout.new.print('Warmup runs: 10')
+  let _ = Stdout.new.print('Running: Complex query search')
+  let _ = Stdout.new.print('Warmup runs: 10')
 
   let mut i = 0
 
@@ -152,8 +151,8 @@ fn bench_complex_search {
     i = i + 1
   }
 
-  Stdout.new.print('Benchmark runs: 500')
-  Stdout.new.print('')
+  let _ = Stdout.new.print('Benchmark runs: 500')
+  let _ = Stdout.new.print('')
 
   let mut durations = []
   let mut total_duration_ns = 0
@@ -184,8 +183,7 @@ fn bench_complex_search {
 
   let mut stats = BenchmarkStats.new('Complex query search', 500, 10)
 
-  stats.total_duration_ns = total_duration_ns
-  stats.durations = durations
+  stats.set_results(total_duration_ns, durations)
   stats.print_results
 
   let mut tracker = MemoryTracker.new('Complex query search')
@@ -200,8 +198,8 @@ fn bench_complex_search {
 
   tracker.stop
 
-  Stdout.new.print('')
-  Stdout.new.print('Memory allocations:')
+  let _ = Stdout.new.print('')
+  let _ = Stdout.new.print('Memory allocations:')
   tracker.print_summary
 
   let _ = manager.close
@@ -210,8 +208,8 @@ fn bench_complex_search {
 fn bench_autocomplete {
   let manager = setup_index('/tmp/bench-autocomplete')
 
-  Stdout.new.print('Running: Autocomplete query')
-  Stdout.new.print('Warmup runs: 10')
+  let _ = Stdout.new.print('Running: Autocomplete query')
+  let _ = Stdout.new.print('Warmup runs: 10')
 
   let mut i = 0
 
@@ -221,8 +219,8 @@ fn bench_autocomplete {
     i = i + 1
   }
 
-  Stdout.new.print('Benchmark runs: 500')
-  Stdout.new.print('')
+  let _ = Stdout.new.print('Benchmark runs: 500')
+  let _ = Stdout.new.print('')
 
   let mut durations = []
   let mut total_duration_ns = 0
@@ -248,8 +246,7 @@ fn bench_autocomplete {
 
   let mut stats = BenchmarkStats.new('Autocomplete query', 500, 10)
 
-  stats.total_duration_ns = total_duration_ns
-  stats.durations = durations
+  stats.set_results(total_duration_ns, durations)
   stats.print_results
 
   let mut tracker = MemoryTracker.new('Autocomplete query')
@@ -264,8 +261,8 @@ fn bench_autocomplete {
 
   tracker.stop
 
-  Stdout.new.print('')
-  Stdout.new.print('Memory allocations:')
+  let _ = Stdout.new.print('')
+  let _ = Stdout.new.print('Memory allocations:')
   tracker.print_summary
 
   let _ = manager.close
@@ -274,8 +271,8 @@ fn bench_autocomplete {
 fn bench_paginated_search {
   let manager = setup_index('/tmp/bench-paginated')
 
-  Stdout.new.print('Running: Paginated search (offset 100)')
-  Stdout.new.print('Warmup runs: 10')
+  let _ = Stdout.new.print('Running: Paginated search (offset 100)')
+  let _ = Stdout.new.print('Warmup runs: 10')
 
   let mut i = 0
 
@@ -285,8 +282,8 @@ fn bench_paginated_search {
     i = i + 1
   }
 
-  Stdout.new.print('Benchmark runs: 500')
-  Stdout.new.print('')
+  let _ = Stdout.new.print('Benchmark runs: 500')
+  let _ = Stdout.new.print('')
 
   let mut durations = []
   let mut total_duration_ns = 0
@@ -312,8 +309,7 @@ fn bench_paginated_search {
 
   let mut stats = BenchmarkStats.new('Paginated search (offset 100)', 500, 10)
 
-  stats.total_duration_ns = total_duration_ns
-  stats.durations = durations
+  stats.set_results(total_duration_ns, durations)
   stats.print_results
 
   let mut tracker = MemoryTracker.new('Paginated search')
@@ -328,54 +324,55 @@ fn bench_paginated_search {
 
   tracker.stop
 
-  Stdout.new.print('')
-  Stdout.new.print('Memory allocations:')
+  let _ = Stdout.new.print('')
+  let _ = Stdout.new.print('Memory allocations:')
   tracker.print_summary
 
   let _ = manager.close
 }
 
-fn pub main {
-  Stdout.new.print('========================================')
-  Stdout.new.print('  Search Benchmarks with Statistics')
-  Stdout.new.print('========================================')
-  Stdout.new.print('')
-  Stdout.new.print('Methodology:')
-  Stdout.new.print(
+type async Main {
+  fn async main {
+  let _ = Stdout.new.print('========================================')
+  let _ = Stdout.new.print('  Search Benchmarks with Statistics')
+  let _ = Stdout.new.print('========================================')
+  let _ = Stdout.new.print('')
+  let _ = Stdout.new.print('Methodology:')
+  let _ = Stdout.new.print(
     '  1. Warmup runs: Executes operation N times to warm up caches',
   )
-  Stdout.new.print(
+  let _ = Stdout.new.print(
     '  2. Benchmark runs: Executes operation N times and measures each',
   )
-  Stdout.new.print(
+  let _ = Stdout.new.print(
     '  3. Statistics: Calculates mean, median, p95, p99, std dev',
   )
-  Stdout.new.print('  4. Outliers: Min/max help identify performance anomalies')
-  Stdout.new.print('')
-  Stdout.new.print('Interpreting Results:')
-  Stdout.new.print('  - Mean: Average performance across all runs')
-  Stdout.new.print(
+  let _ = Stdout.new.print('  4. Outliers: Min/max help identify performance anomalies')
+  let _ = Stdout.new.print('')
+  let _ = Stdout.new.print('Interpreting Results:')
+  let _ = Stdout.new.print('  - Mean: Average performance across all runs')
+  let _ = Stdout.new.print(
     '  - Median: Typical performance (less affected by outliers)',
   )
-  Stdout.new.print('  - P95: 95% of runs completed faster than this')
-  Stdout.new.print('  - P99: 99% of runs completed faster than this')
-  Stdout.new.print(
+  let _ = Stdout.new.print('  - P95: 95% of runs completed faster than this')
+  let _ = Stdout.new.print('  - P99: 99% of runs completed faster than this')
+  let _ = Stdout.new.print(
     '  - StdDev: Variability in performance (lower = more consistent)',
   )
-  Stdout.new.print('')
-  Stdout.new.print('Regression Detection:')
-  Stdout.new.print(
+  let _ = Stdout.new.print('')
+  let _ = Stdout.new.print('Regression Detection:')
+  let _ = Stdout.new.print(
     '  - Watch P95 and P99 for increases (indicates worst-case degradation)',
   )
-  Stdout.new.print(
+  let _ = Stdout.new.print(
     '  - Watch median for increases (indicates typical performance)',
   )
-  Stdout.new.print(
+  let _ = Stdout.new.print(
     '  - Compare std_dev across versions (higher = more variability)',
   )
-  Stdout.new.print('')
-  Stdout.new.print('========================================')
-  Stdout.new.print('')
+  let _ = Stdout.new.print('')
+  let _ = Stdout.new.print('========================================')
+  let _ = Stdout.new.print('')
 
   bench_simple_search
   bench_complex_search
@@ -384,7 +381,8 @@ fn pub main {
 
   cleanup_benchmark_indexes
 
-  Stdout.new.print('========================================')
-  Stdout.new.print('  All Benchmarks Complete')
-  Stdout.new.print('========================================')
+  let _ = Stdout.new.print('========================================')
+  let _ = Stdout.new.print('  All Benchmarks Complete')
+  let _ = Stdout.new.print('========================================')
+}
 }

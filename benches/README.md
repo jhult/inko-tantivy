@@ -11,9 +11,9 @@ Each benchmark file can be run independently:
 ./build.sh
 
 # Run individual benchmarks
-inko run benches/bench_indexing.inko
-inko run benches/bench_search.inko
-inko run benches/bench_aggregations.inko
+inko run -i src -i benches benches/bench_indexing.inko
+inko run -i src -i benches benches/bench_search.inko
+inko run -i src -i benches benches/bench_aggregations.inko
 
 # Or run all benchmarks
 ./run_benchmarks.sh
