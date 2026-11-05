@@ -145,35 +145,11 @@ fn pub create_field_array(
 }
 
 # Helper: Convert C pointer to String (reads until null terminator)
-# Optimized to avoid allocating full max_len buffer for small strings
+# Truncation is ignored; use c_pointer_to_string_checked when it matters.
 fn pub c_pointer_to_string(ptr: Pointer[Uint8], max_len: Int) -> String {
-  if (ptr as Int) == 0 { return '' }
+  let (value, _truncated) = c_pointer_to_string_checked(ptr, max_len)
 
-  # First pass: count bytes until null terminator
-  let mut length = 0
-  let mut counting = true
-
-  while counting and (length < max_len) {
-    let byte_ptr = (ptr as Int + length) as Pointer[Uint8]
-    let byte = byte_ptr.0
-
-    if (byte as Int) == 0 { counting = false } else { length = length + 1 }
-  }
-
-  # Second pass: allocate only the exact size needed
-  let bytes = ByteArray.filled(with: 0, times: length)
-  let mut i = 0
-
-  while i < length {
-    let byte_ptr = (ptr as Int + i) as Pointer[Uint8]
-    let byte = byte_ptr.0
-    let _ = bytes.set(i, byte as Int)
-
-    i = i + 1
-  }
-
-  # Convert bytes to string (only actual bytes, not full buffer)
-  bytes.to_string
+  value
 }
 
 # Helper: Convert C pointer to String with truncation detection
@@ -190,7 +166,7 @@ fn pub c_pointer_to_string_checked(
   let mut counting = true
 
   while counting and (length < max_len) {
-    let byte_ptr = (ptr as Int + length) as Pointer[Uint8]
+    let byte_ptr = ((ptr as Int) + length) as Pointer[Uint8]
     let byte = byte_ptr.0
 
     if (byte as Int) == 0 { counting = false } else { length = length + 1 }
@@ -204,7 +180,7 @@ fn pub c_pointer_to_string_checked(
   let mut i = 0
 
   while i < length {
-    let byte_ptr = (ptr as Int + i) as Pointer[Uint8]
+    let byte_ptr = ((ptr as Int) + i) as Pointer[Uint8]
     let byte = byte_ptr.0
     let _ = bytes.set(i, byte as Int)
 

@@ -8,11 +8,15 @@
 # adding and deleting documents from the Tantivy index. Functions take a raw
 # index pointer and are called by the TantivyIndexManager facade.
 
-import pointer_helpers (pointer_to_int, write_usize)
+import input_validation (validate_doc_id, validate_field_value)
+import pointer_helpers (pointer_offset, pointer_to_int, write_usize)
 import std.bytes (ByteArray)
 import tantivy.ffi (
-  FIELD_SIZE, tantivy_index_add_doc, tantivy_index_add_docs_batch,
-  tantivy_index_delete_doc, tantivy_index_delete_docs,
+  BATCH_DOCUMENT_OFFSET_DOC_ID, BATCH_DOCUMENT_OFFSET_FIELDS,
+  BATCH_DOCUMENT_OFFSET_NUM_FIELDS, BATCH_DOCUMENT_SIZE, FIELD_OFFSET_KEY,
+  FIELD_OFFSET_VALUE, FIELD_SIZE, tantivy_index_add_doc,
+  tantivy_index_add_docs_batch, tantivy_index_delete_doc,
+  tantivy_index_delete_docs,
 )
 import tantivy.marshal (
   allocate_and_init_error, check_ffi_error, create_field_array,
@@ -25,10 +29,20 @@ fn pub add_doc(
   doc_id: String,
   fields: Array[(String, String)],
 ) -> Result[Bool, String] {
-  # Validate field names (values are validated in FFI layer)
-  for (field_name, _) in fields.iter {
+  # Validate the document ID and field values before crossing the FFI boundary
+  match validate_doc_id(doc_id) {
+    case Ok(_) -> {}
+    case Error(e) -> return Result.Error(e)
+  }
+
+  for (field_name, field_value) in fields.iter {
     if field_name.size == 0 {
       return Result.Error('Field name cannot be empty')
+    }
+
+    match validate_field_value(field_value) {
+      case Ok(_) -> {}
+      case Error(e) -> return Result.Error(e)
     }
   }
 
@@ -73,21 +87,34 @@ fn pub add_docs_batch(
   idx: Pointer[Uint8],
   docs: Array[(String, Array[(String, String)])],
 ) -> Result[Int, String] {
-  for (_, fields) in docs.iter {
-    for (field_name, _) in fields.iter {
+  for (doc_id, fields) in docs.iter {
+    match validate_doc_id(doc_id) {
+      case Ok(_) -> {}
+      case Error(e) -> return Result.Error(e)
+    }
+
+    for (field_name, field_value) in fields.iter {
       if field_name.size == 0 {
         return Result.Error('Field name cannot be empty')
+      }
+
+      match validate_field_value(field_value) {
+        case Ok(_) -> {}
+        case Error(e) -> return Result.Error(e)
       }
     }
   }
 
   let num_docs = docs.size
+
+  if num_docs == 0 { return Result.Ok(0) }
+
   let mut total_fields = 0
 
   for (_, fields) in docs.iter { total_fields = total_fields + fields.size }
 
   # Allocate batch documents array
-  let docs_array_size = num_docs * 24
+  let docs_array_size = num_docs * BATCH_DOCUMENT_SIZE
   let docs_buf = ByteArray.filled(with: 0, times: docs_array_size)
   let docs_ptr = docs_buf.pointer
 
@@ -107,7 +134,7 @@ fn pub add_docs_batch(
 
     # Write doc_id pointer to batch documents array
     write_usize(
-      ((docs_ptr as Int) + doc_offset) as Pointer[Uint8],
+      pointer_offset(docs_ptr, doc_offset + BATCH_DOCUMENT_OFFSET_DOC_ID),
       pointer_to_int(doc_id_buf.pointer),
     )
 
@@ -125,13 +152,13 @@ fn pub add_docs_batch(
 
       # Write key pointer to fields array
       write_usize(
-        ((fields_ptr as Int) + field_offset) as Pointer[Uint8],
+        pointer_offset(fields_ptr, field_offset + FIELD_OFFSET_KEY),
         pointer_to_int(key_buf.pointer),
       )
 
       # Write value pointer to fields array
       write_usize(
-        ((fields_ptr as Int) + field_offset + 8) as Pointer[Uint8],
+        pointer_offset(fields_ptr, field_offset + FIELD_OFFSET_VALUE),
         pointer_to_int(value_buf.pointer),
       )
 
@@ -143,16 +170,16 @@ fn pub add_docs_batch(
 
     # Write fields pointer (at this document's starting offset) and count
     write_usize(
-      ((docs_ptr as Int) + doc_offset + 8) as Pointer[Uint8],
-      ((fields_ptr as Int) + doc_fields_start) as Int,
+      pointer_offset(docs_ptr, doc_offset + BATCH_DOCUMENT_OFFSET_FIELDS),
+      (fields_ptr as Int) + doc_fields_start,
     )
 
     write_usize(
-      ((docs_ptr as Int) + doc_offset + 16) as Pointer[Uint8],
+      pointer_offset(docs_ptr, doc_offset + BATCH_DOCUMENT_OFFSET_NUM_FIELDS),
       num_fields as Int,
     )
 
-    doc_offset = doc_offset + 24
+    doc_offset = doc_offset + BATCH_DOCUMENT_SIZE
   }
 
   let (_error_out_storage, error_out_ptr) = allocate_and_init_error
@@ -184,6 +211,11 @@ fn pub add_docs_batch(
 
 # Delete a document from the index
 fn pub delete_doc(idx: Pointer[Uint8], doc_id: String) -> Result[Bool, String] {
+  match validate_doc_id(doc_id) {
+    case Ok(_) -> {}
+    case Error(e) -> return Result.Error(e)
+  }
+
   # Convert doc_id to C string
   let doc_id_buf = string_to_c_buffer(doc_id)
 
@@ -220,6 +252,8 @@ fn pub delete_documents(
 ) -> Result[Int, String] {
   # Get array size before moving
   let doc_ids_count = doc_ids.size
+
+  if doc_ids_count == 0 { return Result.Ok(0) }
 
   # Convert array of strings to array of C string pointers
   # The _ctx keeps string buffers alive for the FFI call

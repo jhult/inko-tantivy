@@ -47,7 +47,13 @@ impl TantivyIndexManager {
 
   # Open or create the Tantivy index
   fn pub mut open -> Result[Bool, String] {
-    @lifecycle.open
+    match @lifecycle.open {
+      case Ok(v) -> {
+        @closed_cleanly = false
+        Result.Ok(v)
+      }
+      case Error(e) -> Result.Error(e)
+    }
   }
 
   # Close the Tantivy index

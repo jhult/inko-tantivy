@@ -10,8 +10,8 @@
 # called by the TantivyIndexManager facade.
 
 import input_validation (
-  validate_distance, validate_field_name, validate_limit, validate_offset,
-  validate_query,
+  validate_distance, validate_doc_id, validate_field_name, validate_limit,
+  validate_offset, validate_query,
 )
 import pointer_helpers (pointer_offset, read_usize, write_usize)
 import std.bytes (ByteArray)
@@ -33,6 +33,42 @@ import tantivy.types (
   TantivyAggregationResult, TantivyResult, TantivySuggestion,
 )
 
+# Parse a C array of TantivySuggestion structs into Inko values and free it.
+fn parse_suggestions(
+  results_ptr_addr: Int,
+  num_results: Int,
+  string_buffer_size: Int,
+) -> Array[TantivySuggestion] {
+  let mut results = []
+
+  if results_ptr_addr != 0 and num_results > 0 {
+    let results_ptr = results_ptr_addr as Pointer[Uint8]
+
+    let mut j = 0
+
+    while j < num_results {
+      let base_ptr = c_array_element_ptr(results_ptr, j, SUGGESTION_SIZE)
+
+      let text = read_string_field(
+        base_ptr,
+        SUGGESTION_OFFSET_TEXT,
+        string_buffer_size,
+      )
+      let score_ptr = pointer_offset(base_ptr, SUGGESTION_OFFSET_SCORE)
+        as Pointer[Float32]
+      let score = score_ptr.0 as Float
+
+      results.push(TantivySuggestion(text: text, score: score))
+
+      j = j + 1
+    }
+
+    tantivy_suggestions_free(results_ptr, num_results as Int64)
+  }
+
+  results
+}
+
 # Search the index
 fn pub search(
   idx: Pointer[Uint8],
@@ -52,7 +88,7 @@ fn pub search(
     }
   }
 
-  match validate_limit(limit, 'search') {
+  match validate_limit(limit) {
     case Ok(_) -> {}
     case Error(e) -> return Result.Error('Invalid limit: ${e}')
   }
@@ -137,12 +173,8 @@ fn pub search(
 
       i = i + 1
     }
-  }
 
-  # Free results array
-  if results_ptr_addr != 0 and num_results > 0 {
-    let results_ptr = results_ptr_addr as Pointer[Uint8]
-
+    # Free results array (also frees individual strings)
     tantivy_result_free(results_ptr, num_results as Int64)
   }
 
@@ -156,6 +188,11 @@ fn pub get_doc(
   json_buffer_size: Int,
   doc_id: String,
 ) -> Result[String, String] {
+  match validate_doc_id(doc_id) {
+    case Ok(_) -> {}
+    case Error(e) -> return Result.Error(e)
+  }
+
   # Convert doc_id to C string
   let doc_id_buf = string_to_c_buffer(doc_id)
 
@@ -201,6 +238,13 @@ fn pub get_docs(
   doc_ids: Array[String],
 ) -> Result[Array[String], String] {
   if doc_ids.size == 0 { return Result.Ok([]) }
+
+  for doc_id in doc_ids.iter {
+    match validate_doc_id(doc_id) {
+      case Ok(_) -> {}
+      case Error(e) -> return Result.Error(e)
+    }
+  }
 
   # Create array of C string pointers
   let num_ids = doc_ids.size
@@ -320,7 +364,7 @@ fn pub aggregate_terms(
     case Error(e) -> return Result.Error('Invalid query: ${e}')
   }
 
-  match validate_limit(limit, 'aggregate_terms') {
+  match validate_limit(limit) {
     case Ok(_) -> {}
     case Error(e) -> return Result.Error('Invalid limit: ${e}')
   }
@@ -422,7 +466,7 @@ fn pub autocomplete(
     case Error(e) -> return Result.Error('Invalid prefix: ${e}')
   }
 
-  match validate_limit(limit, 'autocomplete') {
+  match validate_limit(limit) {
     case Ok(_) -> {}
     case Error(e) -> return Result.Error('Invalid limit: ${e}')
   }
@@ -461,37 +505,13 @@ fn pub autocomplete(
     )
   }
 
-  let results_ptr_addr = read_usize(results_out_ptr)
-  let num_results = read_usize(num_results_out_ptr)
-
-  let mut results = []
-
-  if results_ptr_addr != 0 and num_results > 0 {
-    let results_ptr = results_ptr_addr as Pointer[Uint8]
-
-    let mut j = 0
-
-    while j < num_results {
-      let base_ptr = c_array_element_ptr(results_ptr, j, SUGGESTION_SIZE)
-
-      let text = read_string_field(
-        base_ptr,
-        SUGGESTION_OFFSET_TEXT,
-        string_buffer_size,
-      )
-      let score_ptr = pointer_offset(base_ptr, SUGGESTION_OFFSET_SCORE)
-        as Pointer[Float32]
-      let score = score_ptr.0 as Float
-
-      results.push(TantivySuggestion(text: text, score: score))
-
-      j = j + 1
-    }
-
-    tantivy_suggestions_free(results_ptr, num_results as Int64)
-  }
-
-  Result.Ok(results)
+  Result.Ok(
+    parse_suggestions(
+      read_usize(results_out_ptr),
+      read_usize(num_results_out_ptr),
+      string_buffer_size,
+    ),
+  )
 }
 
 # Did-you-mean: Get similar terms using fuzzy query
@@ -520,7 +540,7 @@ fn pub did_you_mean(
     case Error(e) -> return Result.Error('Invalid distance: ${e}')
   }
 
-  match validate_limit(limit, 'did_you_mean') {
+  match validate_limit(limit) {
     case Ok(_) -> {}
     case Error(e) -> return Result.Error('Invalid limit: ${e}')
   }
@@ -560,35 +580,11 @@ fn pub did_you_mean(
     )
   }
 
-  let results_ptr_addr = read_usize(results_out_ptr)
-  let num_results = read_usize(num_results_out_ptr)
-
-  let mut results = []
-
-  if results_ptr_addr != 0 and num_results > 0 {
-    let results_ptr = results_ptr_addr as Pointer[Uint8]
-
-    let mut j = 0
-
-    while j < num_results {
-      let base_ptr = c_array_element_ptr(results_ptr, j, SUGGESTION_SIZE)
-
-      let text = read_string_field(
-        base_ptr,
-        SUGGESTION_OFFSET_TEXT,
-        string_buffer_size,
-      )
-      let score_ptr = pointer_offset(base_ptr, SUGGESTION_OFFSET_SCORE)
-        as Pointer[Float32]
-      let score = score_ptr.0 as Float
-
-      results.push(TantivySuggestion(text: text, score: score))
-
-      j = j + 1
-    }
-
-    tantivy_suggestions_free(results_ptr, num_results as Int64)
-  }
-
-  Result.Ok(results)
+  Result.Ok(
+    parse_suggestions(
+      read_usize(results_out_ptr),
+      read_usize(num_results_out_ptr),
+      string_buffer_size,
+    ),
+  )
 }

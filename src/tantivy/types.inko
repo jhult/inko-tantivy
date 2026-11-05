@@ -65,7 +65,8 @@ let pub DEFAULT_NUM_THREADS = 4
 # Configures memory budgets and threading for the search index.
 #
 # ## Memory Budgets
-# - `reader_memory_budget_bytes`: Memory allocated for search operations
+# - `reader_memory_budget_bytes`: Budget for the document-store cache used by
+#   search operations (Tantivy caches 16KB decompressed blocks)
 #   - Default: 50MB (suitable for small-to-medium indexes)
 #   - Increase for: Large indexes (>1GB), high query throughput
 #   - Trade-off: More memory = faster searches, fewer disk reads
@@ -74,6 +75,8 @@ let pub DEFAULT_NUM_THREADS = 4
 #   - Default: 100MB (handles typical document batches)
 #   - Increase for: Large documents, high indexing throughput
 #   - Trade-off: More memory = faster indexing, larger in-memory buffer
+#   - The budget is split evenly across `num_threads`; each thread needs a
+#     reasonable minimum (Tantivy rejects budgets that are too small)
 #
 # ## Threading
 # - `num_threads`: Parallel search/indexing threads
@@ -355,9 +358,8 @@ impl TantivyConfig {
 
   # Validate string buffer size
   # Used for reading individual string fields (doc IDs, highlights, etc.)
-  fn pub static validate_string_buffer_size(
-    bytes: Int,
-  ) -> Result[Bool, String] {
+  fn pub static validate_string_buffer_size(bytes: Int) -> Result[Bool, String]
+  {
     if bytes < 256 {
       return Result.Error('string_buffer_size must be at least 256 bytes')
     }

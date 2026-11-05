@@ -28,6 +28,12 @@ impl TantivyIndexLifecycle {
 
   # Open or create Tantivy index
   fn pub mut open -> Result[Bool, String] {
+    # Reject opening twice: overwriting @index would leak the previous handle
+    match @index {
+      case Some(_) -> return Result.Error('Index is already open')
+      case None -> {}
+    }
+
     let (c_config, _buffers) = @config.to_c_struct
 
     let (_error_out_storage, error_out_ptr) = allocate_and_init_error

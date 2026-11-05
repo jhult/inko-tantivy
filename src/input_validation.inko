@@ -127,7 +127,7 @@ fn pub validate_query(query: String) -> Result[String, String] {
 }
 
 # Validate limit parameter
-fn pub validate_limit(limit: Int, operation: String) -> Result[Int, String] {
+fn pub validate_limit(limit: Int) -> Result[Int, String] {
   if limit < 0 { return Result.Error('Limit must be non-negative') }
 
   if limit > MAX_SEARCH_LIMIT {
@@ -149,10 +149,11 @@ fn pub validate_offset(offset: Int) -> Result[Int, String] {
 }
 
 # Validate distance parameter
+# Tantivy's fuzzy queries are expensive; keep the edit distance small.
 fn pub validate_distance(distance: Int) -> Result[Int, String] {
   if distance < 0 { return Result.Error('Distance must be non-negative') }
 
-  if distance > 100 { return Result.Error('Distance exceeds maximum value') }
+  if distance > 2 { return Result.Error('Distance must be at most 2') }
 
   Result.Ok(distance)
 }
