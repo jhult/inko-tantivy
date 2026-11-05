@@ -22,7 +22,7 @@
 
 use libc::{c_char, c_int, size_t};
 use std::ffi::{CStr, CString};
-use std::mem::{self, offset_of, ManuallyDrop};
+use std::mem::{self, offset_of};
 use std::path::Path;
 use std::slice;
 use std::sync::LazyLock;
@@ -42,6 +42,12 @@ const MAX_FIELDS_PER_DOCUMENT: usize = 1000;
 const MAX_FIELD_VALUE_LENGTH: usize = 10 * 1024 * 1024; // 10MB per field
 const MAX_QUERY_LENGTH: usize = 10 * 1024; // 10KB query string
 const MAX_SEARCH_LIMIT: usize = 10000; // Maximum results per search
+const MAX_DOC_ID_LENGTH: usize = 1024; // Must match src/input_validation.inko
+
+// Tantivy stores documents in 16KB decompressed blocks. The Inko-side reader
+// memory budget is translated into a doc-store cache size (in blocks).
+const DOC_STORE_BLOCK_SIZE: usize = 16 * 1024;
+const DEFAULT_DOC_STORE_CACHE_BLOCKS: usize = 100;
 
 // Opaque pointer types for FFI
 // The `index` field is required for Tantivy operations but is accessed via the cached query_parser
@@ -51,35 +57,61 @@ pub struct TantivyIndexWrapper {
     reader: IndexReader,
     writer: IndexWriter,
     schema: Schema,
-    // Cache commonly used fields to avoid repeated lookups
-    // For email schema: subject and body
-    // For custom schemas: fields specified in default_search_fields
-    subject_field: Option<Field>,
-    body_field: Option<Field>,
-    // For custom schemas, store all default search fields
+    // Resolved once when the index is opened; never empty for a usable schema.
+    // For the email schema this contains subject/body, for custom schemas the
+    // configured `default_search_fields`, falling back to all indexed text fields.
     default_search_fields: Vec<Field>,
     // Cache QueryParser to avoid recreation on every search operation
     // Safe to cache since schema is immutable after index creation
     query_parser: QueryParser,
 }
 
-impl TantivyIndexWrapper {
-    // Get default search fields for query parsing
-    // Returns custom default_search_fields if available, otherwise falls back to subject/body
-    fn get_default_search_fields(&self) -> Vec<Field> {
-        if !self.default_search_fields.is_empty() {
-            self.default_search_fields.clone()
-        } else {
-            let mut fields = Vec::new();
-            if let Some(subject) = self.subject_field {
-                fields.push(subject);
-            }
-            if let Some(body) = self.body_field {
-                fields.push(body);
-            }
-            fields
+// Resolve the fields used by the cached QueryParser.
+//
+// Resolution order:
+// 1. Fields explicitly listed in the schema JSON's `default_search_fields`.
+// 2. The email schema's subject/body fields.
+// 3. Every indexed text field in the schema.
+//
+// The final fallback makes custom schemas without `default_search_fields` usable
+// instead of silently rejecting every query.
+fn resolve_default_search_fields(schema: &Schema, requested: &[String]) -> Vec<Field> {
+    let mut fields: Vec<Field> = Vec::new();
+
+    // Use the explicitly configured fields only if all of them exist in the
+    // on-disk schema. For an existing index the on-disk schema is authoritative
+    // and a stale config may reference fields that no longer exist.
+    if !requested.is_empty() {
+        let resolved: Vec<Field> =
+            requested.iter().filter_map(|name| schema.get_field(name).ok()).collect();
+
+        if resolved.len() == requested.len() {
+            fields = resolved;
         }
     }
+
+    if fields.is_empty() {
+        // Only use the email-schema fallback when both subject and body are
+        // present; a custom schema may happen to define one of those names.
+        if let (Ok(subject), Ok(body)) = (
+            schema.get_field(DEFAULT_SEARCH_FIELD_SUBJECT),
+            schema.get_field(DEFAULT_SEARCH_FIELD_BODY),
+        ) {
+            fields = vec![subject, body];
+        }
+    }
+
+    if fields.is_empty() {
+        fields = schema
+            .fields()
+            .filter(|(_, entry)| {
+                entry.is_indexed() && matches!(entry.field_type(), FieldType::Str(_))
+            })
+            .map(|(field, _)| field)
+            .collect();
+    }
+
+    fields
 }
 
 // Configuration structure
@@ -397,6 +429,23 @@ unsafe fn c_str_to_string(ptr: *const c_char) -> Result<String, &'static str> {
     }
 }
 
+// Helper: Validate a document ID before indexing it
+fn validate_doc_id(doc_id: &str) -> Result<(), String> {
+    if doc_id.is_empty() {
+        return Err("doc_id cannot be empty".to_string());
+    }
+
+    if doc_id.len() > MAX_DOC_ID_LENGTH {
+        return Err(format!(
+            "doc_id too long: {} bytes exceeds maximum of {} bytes",
+            doc_id.len(),
+            MAX_DOC_ID_LENGTH
+        ));
+    }
+
+    Ok(())
+}
+
 // Helper: Convert Rust String to allocated C string
 // Returns null pointer if string contains null bytes
 fn string_to_c_string(s: &str) -> *mut c_char {
@@ -482,15 +531,23 @@ fn add_field_to_doc(
                 ));
             }
         },
-        FieldType::Bool(_) => {
-            let bool_val = value.to_lowercase() == "true";
-            doc.add_bool(field_entry, bool_val);
-        }
+        FieldType::Bool(_) => match value.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" => doc.add_bool(field_entry, true),
+            "false" | "0" => doc.add_bool(field_entry, false),
+            _ => {
+                return Err(format!(
+                    "{}field '{}' expects bool (true/false) but value '{}' is not a valid boolean",
+                    doc_prefix, key, value
+                ));
+            }
+        },
         unsupported_type => {
-            eprintln!(
-                "Warning: Unsupported field type {:?} for field '{}', skipping",
-                unsupported_type, key
-            );
+            if error_logging_enabled() {
+                eprintln!(
+                    "Warning: Unsupported field type {:?} for field '{}', skipping",
+                    unsupported_type, key
+                );
+            }
         }
     }
 
@@ -585,14 +642,32 @@ pub(crate) fn create_error_string(msg: &str) -> *mut c_char {
     }
 }
 
-// Helper: Safely transfer ownership of Vec to C
-// Uses ManuallyDrop to make the ownership transfer explicit and intentional
-// The caller MUST call the corresponding free function to avoid memory leaks
+// Helper: Safely transfer ownership of a Vec to C as a boxed slice.
+//
+// A boxed slice carries exactly the length that the caller receives, so it can
+// be reconstructed safely in the corresponding free function. Reconstructing a
+// `Vec` from `(ptr, len)` with `Vec::from_raw_parts(ptr, len, len)` would be
+// undefined behavior whenever the original capacity exceeded its length.
+//
+// The caller MUST call the corresponding free function to avoid memory leaks.
 fn vec_into_raw_parts<T>(vec: Vec<T>) -> (*mut T, usize) {
-    let mut vec = ManuallyDrop::new(vec);
-    let ptr = vec.as_mut_ptr();
-    let len = vec.len();
+    let boxed: Box<[T]> = vec.into_boxed_slice();
+    let len = boxed.len();
+    let ptr = Box::into_raw(boxed) as *mut T;
     (ptr, len)
+}
+
+// Helper: Free a slice previously created by `vec_into_raw_parts`
+//
+// # Safety
+// `ptr` must come from `vec_into_raw_parts` and `len` must be the length it
+// returned. Element contents must be freed by the caller before this runs.
+unsafe fn free_boxed_slice<T>(ptr: *mut T, len: usize) {
+    if ptr.is_null() || len == 0 {
+        return;
+    }
+
+    drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len)));
 }
 
 // Helper: Convert a Tantivy document to a JSON Value
@@ -693,13 +768,16 @@ pub unsafe extern "C" fn tantivy_index_open(
         }
     };
 
-    // Build schema from JSON config or use default email schema
-    let (schema, default_field_names) = if cfg.schema_json.is_null() {
-        // Use default email schema
-        let schema = email_schema();
+    // Build schema from JSON config or use default email schema.
+    //
+    // The schema is only used when creating a new index. When an index already
+    // exists on disk, its on-disk schema is authoritative: using a caller-supplied
+    // schema that differs from the on-disk schema would make field lookups and
+    // document decoding operate on a different schema than the index itself.
+    let (requested_schema, default_field_names) = if cfg.schema_json.is_null() {
         let defaults =
             vec![DEFAULT_SEARCH_FIELD_SUBJECT.to_string(), DEFAULT_SEARCH_FIELD_BODY.to_string()];
-        (schema, defaults)
+        (None, defaults)
     } else {
         // Parse custom schema from JSON
         let schema_json_str = match c_str_to_string(cfg.schema_json) {
@@ -711,7 +789,7 @@ pub unsafe extern "C" fn tantivy_index_open(
         };
 
         match build_schema_from_json(&schema_json_str) {
-            Ok((schema, defaults)) => (schema, defaults),
+            Ok((schema, defaults)) => (Some(schema), defaults),
             Err(e) => {
                 *error_out = create_error_string(&e);
                 return std::ptr::null_mut();
@@ -728,12 +806,12 @@ pub unsafe extern "C" fn tantivy_index_open(
         }
     }
 
-    // Open or create index
+    // Open an existing index, or create a new one using the configured schema.
     let index = match Index::open_in_dir(path) {
         Ok(idx) => idx,
         Err(_) => {
-            // If opening failed, try creating a new index
-            match Index::create_in_dir(path, schema.clone()) {
+            let schema = requested_schema.unwrap_or_else(email_schema);
+            match Index::create_in_dir(path, schema) {
                 Ok(idx) => idx,
                 Err(e) => {
                     *error_out = create_error_string(&format!("Failed to create index: {}", e));
@@ -743,18 +821,31 @@ pub unsafe extern "C" fn tantivy_index_open(
         }
     };
 
-    // Create reader with memory budget
-    let reader =
-        match index.reader_builder().reload_policy(ReloadPolicy::OnCommitWithDelay).try_into() {
-            Ok(r) => r,
-            Err(e) => {
-                *error_out = create_error_string(&format!("Failed to create reader: {}", e));
-                return std::ptr::null_mut();
-            }
-        };
+    // Always use the schema stored with the index.
+    let schema = index.schema();
 
-    // Create writer with memory budget
-    let writer = match index.writer(cfg.writer_memory_budget_bytes) {
+    // Translate the reader memory budget into a doc-store cache size. Tantivy
+    // decompresses documents in 16KB blocks; the default cache is 100 blocks.
+    let cache_blocks =
+        (cfg.reader_memory_budget_bytes / DOC_STORE_BLOCK_SIZE).max(DEFAULT_DOC_STORE_CACHE_BLOCKS);
+
+    let reader = match index
+        .reader_builder()
+        .reload_policy(ReloadPolicy::OnCommitWithDelay)
+        .doc_store_cache_num_blocks(cache_blocks)
+        .try_into()
+    {
+        Ok(r) => r,
+        Err(e) => {
+            *error_out = create_error_string(&format!("Failed to create reader: {}", e));
+            return std::ptr::null_mut();
+        }
+    };
+
+    // Create the writer using the configured thread count and memory budget.
+    // `writer_with_num_threads` splits the budget evenly across threads.
+    let num_threads = cfg.num_threads.max(1);
+    let writer = match index.writer_with_num_threads(num_threads, cfg.writer_memory_budget_bytes) {
         Ok(w) => w,
         Err(e) => {
             *error_out = create_error_string(&format!("Failed to create writer: {}", e));
@@ -762,44 +853,15 @@ pub unsafe extern "C" fn tantivy_index_open(
         }
     };
 
-    // Cache default search fields for backwards compatibility with email schema
-    let subject_field = schema.get_field(DEFAULT_SEARCH_FIELD_SUBJECT).ok();
-    let body_field = schema.get_field(DEFAULT_SEARCH_FIELD_BODY).ok();
+    // Resolve and cache the fields used for query parsing.
+    let default_search_fields = resolve_default_search_fields(&schema, &default_field_names);
 
-    // Build list of all default search fields
-    let mut default_search_fields = Vec::new();
-    for field_name in &default_field_names {
-        if let Ok(field) = schema.get_field(field_name) {
-            default_search_fields.push(field);
-        }
-    }
+    // Cache QueryParser to avoid recreation on every search operation.
+    // Safe to cache since schema is immutable after index creation.
+    let query_parser = QueryParser::for_index(&index, default_search_fields.clone());
 
-    // Cache QueryParser to avoid recreation on every search operation
-    // Safe to cache since schema is immutable after index creation
-    let query_parser = if !default_search_fields.is_empty() {
-        QueryParser::for_index(&index, default_search_fields.clone())
-    } else {
-        // Fallback to subject/body fields for email schema
-        let mut fields = Vec::new();
-        if let Some(subject) = subject_field {
-            fields.push(subject);
-        }
-        if let Some(body) = body_field {
-            fields.push(body);
-        }
-        QueryParser::for_index(&index, fields)
-    };
-
-    let wrapper = TantivyIndexWrapper {
-        index,
-        reader,
-        writer,
-        schema,
-        subject_field,
-        body_field,
-        default_search_fields,
-        query_parser,
-    };
+    let wrapper =
+        TantivyIndexWrapper { index, reader, writer, schema, default_search_fields, query_parser };
 
     Box::into_raw(Box::new(wrapper))
 }
@@ -892,6 +954,11 @@ pub unsafe extern "C" fn tantivy_index_add_doc(
             return -1;
         }
     };
+
+    if let Err(e) = validate_doc_id(&doc_id_str) {
+        *error_out = create_error_string(&e);
+        return -1;
+    }
 
     let mut doc = tantivy::doc!();
 
@@ -1001,6 +1068,11 @@ pub unsafe extern "C" fn tantivy_index_add_docs_batch(
                 return added_count as c_int;
             }
         };
+
+        if let Err(e) = validate_doc_id(&doc_id_str) {
+            *error_out = create_error_string(&format!("Document {}: {}", added_count, e));
+            return added_count as c_int;
+        }
 
         let mut doc = tantivy::doc!();
 
@@ -1248,6 +1320,13 @@ pub unsafe extern "C" fn tantivy_index_search(
         return -1;
     }
 
+    // A zero limit cannot return any documents; avoid parsing and searching.
+    if limit == 0 {
+        *results_out = std::ptr::null_mut();
+        *num_results_out = 0;
+        return 0;
+    }
+
     let query_str = match c_str_to_string(query) {
         Ok(q) => q,
         Err(_) => {
@@ -1267,9 +1346,7 @@ pub unsafe extern "C" fn tantivy_index_search(
     }
 
     // Get default search fields
-    let default_fields = wrapper.get_default_search_fields();
-
-    if default_fields.is_empty() {
+    if wrapper.default_search_fields.is_empty() {
         *error_out = create_error_string("No default search fields available");
         return -1;
     }
@@ -1282,7 +1359,7 @@ pub unsafe extern "C" fn tantivy_index_search(
     let (parsed_query, errors) = query_parser.parse_query_lenient(&query_str);
 
     // Log parse errors for debugging but continue with the partial query
-    if !errors.is_empty() {
+    if !errors.is_empty() && error_logging_enabled() {
         eprintln!("Query parse warnings for '{}': {:?}", query_str, errors);
     }
 
@@ -1316,11 +1393,14 @@ pub unsafe extern "C" fn tantivy_index_search(
             }
         };
 
+    // Resolve the ID field once instead of once per result.
+    let id_field = wrapper.schema.get_field("id").ok();
+
     // Collect results, skipping offset and taking limit
     let mut results = Vec::new();
     for (score, doc_address) in top_docs.iter().skip(offset).take(limit) {
         if let Ok(retrieved_doc) = searcher.doc::<tantivy::TantivyDocument>(*doc_address) {
-            if let Ok(id_field) = wrapper.schema.get_field("id") {
+            if let Some(id_field) = id_field {
                 if let Some(id_value) = retrieved_doc.get_first(id_field) {
                     if let Some(id_str) = id_value.as_str() {
                         let doc_id = id_str.to_string();
@@ -1337,7 +1417,7 @@ pub unsafe extern "C" fn tantivy_index_search(
         }
     }
 
-    // Transfer ownership to C using ManuallyDrop for safety
+    // Transfer ownership to C as a boxed slice
     // The caller MUST call tantivy_result_free() to avoid memory leaks
     let (results_ptr, results_len) = vec_into_raw_parts(results);
 
@@ -1536,12 +1616,12 @@ pub unsafe extern "C" fn tantivy_index_rollback(
 // Call this after processing search results to free all allocated memory.
 #[no_mangle]
 pub unsafe extern "C" fn tantivy_result_free(results: *mut TantivyResult, num_results: size_t) {
-    if results.is_null() {
+    if results.is_null() || num_results == 0 {
         return;
     }
 
     let results_slice = slice::from_raw_parts_mut(results, num_results);
-    for result in results_slice {
+    for result in results_slice.iter_mut() {
         if !result.doc_id.is_null() {
             let _ = CString::from_raw(result.doc_id);
         }
@@ -1549,7 +1629,7 @@ pub unsafe extern "C" fn tantivy_result_free(results: *mut TantivyResult, num_re
             let _ = CString::from_raw(result.highlight);
         }
     }
-    let _ = Vec::from_raw_parts(results, num_results, num_results);
+    free_boxed_slice(results, num_results);
 }
 
 // Free error string
@@ -1624,6 +1704,11 @@ pub unsafe extern "C" fn tantivy_index_get_docs(
         return std::ptr::null_mut();
     }
 
+    if doc_ids.is_null() {
+        *error_out = create_error_string("doc_ids array is null");
+        return std::ptr::null_mut();
+    }
+
     let ids_slice = slice::from_raw_parts(doc_ids, num_ids);
     let mut results = Vec::new();
 
@@ -1676,7 +1761,7 @@ pub unsafe extern "C" fn tantivy_index_get_docs(
         results.push(json_str);
     }
 
-    // Transfer ownership to C using ManuallyDrop for safety
+    // Transfer ownership to C as a boxed slice
     // The caller MUST call tantivy_docs_array_free() to avoid memory leaks
     let (results_ptr, results_len) = vec_into_raw_parts(results);
 
@@ -1687,17 +1772,17 @@ pub unsafe extern "C" fn tantivy_index_get_docs(
 // Free multiple documents array
 #[no_mangle]
 pub unsafe extern "C" fn tantivy_docs_array_free(docs: *mut *mut c_char, num_docs: size_t) {
-    if docs.is_null() {
+    if docs.is_null() || num_docs == 0 {
         return;
     }
 
     let docs_slice = slice::from_raw_parts_mut(docs, num_docs);
-    for doc_ptr in docs_slice {
+    for doc_ptr in docs_slice.iter_mut() {
         if !doc_ptr.is_null() {
             let _ = CString::from_raw(*doc_ptr);
         }
     }
-    let _ = Vec::from_raw_parts(docs, num_docs, num_docs);
+    free_boxed_slice(docs, num_docs);
 }
 
 // Perform a terms aggregation (count documents by field values)
@@ -1773,9 +1858,7 @@ pub unsafe extern "C" fn tantivy_aggregate_terms(
     }
 
     // Get default search fields
-    let default_fields = wrapper.get_default_search_fields();
-
-    if default_fields.is_empty() {
+    if wrapper.default_search_fields.is_empty() {
         *error_out = create_error_string("No default search fields available");
         return -1;
     }
@@ -1808,7 +1891,7 @@ pub unsafe extern "C" fn tantivy_aggregate_terms(
     }
 
     let mut mut_results: Vec<(String, u64)> = counter.into_iter().collect();
-    mut_results.sort_by(|a, b| b.1.cmp(&a.1));
+    mut_results.sort_by_key(|entry| std::cmp::Reverse(entry.1));
 
     if limit > 0 && mut_results.len() > limit {
         mut_results.truncate(limit);
@@ -1819,8 +1902,8 @@ pub unsafe extern "C" fn tantivy_aggregate_terms(
         .map(|(key, count)| TantivyAggregationResult { key: string_to_c_string(&key), count })
         .collect();
 
-    // Transfer ownership to C using ManuallyDrop for safety
-    // The caller MUST call tantivy_suggestions_free() to avoid memory leaks
+    // Transfer ownership to C as a boxed slice
+    // The caller MUST call tantivy_aggregation_results_free() to avoid memory leaks
     let (results_ptr, results_len) = vec_into_raw_parts(results);
 
     *results_out = results_ptr;
@@ -1835,17 +1918,17 @@ pub unsafe extern "C" fn tantivy_aggregation_results_free(
     results: *mut TantivyAggregationResult,
     num_results: size_t,
 ) {
-    if results.is_null() {
+    if results.is_null() || num_results == 0 {
         return;
     }
 
     let results_slice = slice::from_raw_parts_mut(results, num_results);
-    for result in results_slice {
+    for result in results_slice.iter_mut() {
         if !result.key.is_null() {
             let _ = CString::from_raw(result.key);
         }
     }
-    let _ = Vec::from_raw_parts(results, num_results, num_results);
+    free_boxed_slice(results, num_results);
 }
 
 // Helper function to convert suggestions HashMap to sorted TantivySuggestion array
@@ -1944,7 +2027,7 @@ pub unsafe extern "C" fn tantivy_autocomplete(
     let (prefix_query, errors) = query_parser.parse_query_lenient(&query_str);
 
     // Log parse errors for debugging but continue with the partial query
-    if !errors.is_empty() {
+    if !errors.is_empty() && error_logging_enabled() {
         eprintln!("Autocomplete parse warnings for '{}': {:?}", query_str, errors);
     }
 
@@ -1977,7 +2060,7 @@ pub unsafe extern "C" fn tantivy_autocomplete(
 
     let results = convert_suggestions_to_results(suggestions);
 
-    // Transfer ownership to C using ManuallyDrop for safety
+    // Transfer ownership to C as a boxed slice
     // The caller MUST call tantivy_suggestions_free() to avoid memory leaks
     let (results_ptr, results_len) = vec_into_raw_parts(results);
 
@@ -1993,7 +2076,7 @@ pub unsafe extern "C" fn tantivy_did_you_mean(
     index: *mut TantivyIndexWrapper,
     field: *const c_char,
     term: *const c_char,
-    distance: u8,
+    distance: c_int,
     limit: size_t,
     results_out: *mut *mut TantivySuggestion,
     num_results_out: *mut size_t,
@@ -2024,6 +2107,17 @@ pub unsafe extern "C" fn tantivy_did_you_mean(
         ));
         return -1;
     }
+
+    // Fuzzy queries are expensive; reject large edit distances.
+    if !(0..=2).contains(&distance) {
+        *error_out = create_error_string(&format!(
+            "Invalid distance: {} (must be between 0 and 2)",
+            distance
+        ));
+        return -1;
+    }
+
+    let distance = distance as u8;
 
     let field_str = match c_str_to_string(field) {
         Ok(f) => f,
@@ -2091,7 +2185,7 @@ pub unsafe extern "C" fn tantivy_did_you_mean(
 
     let results = convert_suggestions_to_results(suggestions);
 
-    // Transfer ownership to C using ManuallyDrop for safety
+    // Transfer ownership to C as a boxed slice
     // The caller MUST call tantivy_suggestions_free() to avoid memory leaks
     let (results_ptr, results_len) = vec_into_raw_parts(results);
 
@@ -2107,17 +2201,17 @@ pub unsafe extern "C" fn tantivy_suggestions_free(
     results: *mut TantivySuggestion,
     num_results: size_t,
 ) {
-    if results.is_null() {
+    if results.is_null() || num_results == 0 {
         return;
     }
 
     let results_slice = slice::from_raw_parts_mut(results, num_results);
-    for result in results_slice {
+    for result in results_slice.iter_mut() {
         if !result.text.is_null() {
             let _ = CString::from_raw(result.text);
         }
     }
-    let _ = Vec::from_raw_parts(results, num_results, num_results);
+    free_boxed_slice(results, num_results);
 }
 
 // Get facet counts for a field
@@ -2304,10 +2398,14 @@ mod tests {
     #[test]
     fn test_sanitize_flag_debug_builds() {
         #[cfg(debug_assertions)]
-        assert!(!SANITIZE_ERRORS, "Debug builds should not sanitize errors");
+        const {
+            assert!(!SANITIZE_ERRORS, "Debug builds should not sanitize errors");
+        }
 
         #[cfg(not(debug_assertions))]
-        assert!(SANITIZE_ERRORS, "Release builds should sanitize errors");
+        const {
+            assert!(SANITIZE_ERRORS, "Release builds should sanitize errors");
+        }
     }
 
     #[test]
@@ -2337,5 +2435,26 @@ mod tests {
 
         #[cfg(not(debug_assertions))]
         assert_eq!(sanitized, "Error at <path>");
+    }
+
+    #[test]
+    fn test_validate_doc_id() {
+        assert!(validate_doc_id("doc-1").is_ok());
+        assert!(validate_doc_id("").is_err());
+
+        let too_long = "x".repeat(MAX_DOC_ID_LENGTH + 1);
+        assert!(validate_doc_id(&too_long).is_err());
+    }
+
+    #[test]
+    fn test_add_field_to_doc_rejects_invalid_bool() {
+        let mut builder = Schema::builder();
+        builder.add_bool_field("active", INDEXED | STORED);
+        let schema = builder.build();
+        let mut doc = tantivy::doc!();
+
+        assert!(add_field_to_doc(&mut doc, &schema, "active", "maybe", None).is_err());
+        assert!(add_field_to_doc(&mut doc, &schema, "active", "TRUE", None).is_ok());
+        assert!(add_field_to_doc(&mut doc, &schema, "active", "0", None).is_ok());
     }
 }
