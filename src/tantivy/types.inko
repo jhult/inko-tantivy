@@ -162,6 +162,30 @@ impl TantivyConfig {
     )
   }
 
+  # Build a config with selected fields replaced.
+  #
+  # Keeps field construction in one place so new config fields are not
+  # accidentally omitted from one of the `with_*` helpers.
+  fn static updated(
+    index_path: String,
+    reader_memory_budget_bytes: Int,
+    writer_memory_budget_bytes: Int,
+    num_threads: Int,
+    schema_json: Option[String],
+    json_buffer_size: Int,
+    string_buffer_size: Int,
+  ) -> TantivyConfig {
+    TantivyConfig(
+      index_path: index_path,
+      reader_memory_budget_bytes: reader_memory_budget_bytes,
+      writer_memory_budget_bytes: writer_memory_budget_bytes,
+      num_threads: num_threads,
+      schema_json: schema_json,
+      json_buffer_size: json_buffer_size,
+      string_buffer_size: string_buffer_size,
+    )
+  }
+
   # Set custom schema JSON configuration
   #
   # The schema JSON format:
@@ -190,14 +214,14 @@ impl TantivyConfig {
   # - flags, labels, attachments, thread_id, in_reply_to, references (strings)
   fn pub with_schema_json(schema: String) -> Result[TantivyConfig, String] {
     Result.Ok(
-      TantivyConfig(
-        index_path: @index_path.clone,
-        reader_memory_budget_bytes: @reader_memory_budget_bytes,
-        writer_memory_budget_bytes: @writer_memory_budget_bytes,
-        num_threads: @num_threads,
-        schema_json: Option.Some(schema),
-        json_buffer_size: @json_buffer_size,
-        string_buffer_size: @string_buffer_size,
+      TantivyConfig.updated(
+        @index_path.clone,
+        @reader_memory_budget_bytes,
+        @writer_memory_budget_bytes,
+        @num_threads,
+        Option.Some(schema),
+        @json_buffer_size,
+        @string_buffer_size,
       ),
     )
   }
@@ -290,14 +314,14 @@ impl TantivyConfig {
     }
 
     Result.Ok(
-      TantivyConfig(
-        index_path: @index_path.clone,
-        reader_memory_budget_bytes: bytes,
-        writer_memory_budget_bytes: @writer_memory_budget_bytes,
-        num_threads: @num_threads,
-        schema_json: @schema_json.clone,
-        json_buffer_size: @json_buffer_size,
-        string_buffer_size: @string_buffer_size,
+      TantivyConfig.updated(
+        @index_path.clone,
+        bytes,
+        @writer_memory_budget_bytes,
+        @num_threads,
+        @schema_json.clone,
+        @json_buffer_size,
+        @string_buffer_size,
       ),
     )
   }
@@ -309,14 +333,14 @@ impl TantivyConfig {
     }
 
     Result.Ok(
-      TantivyConfig(
-        index_path: @index_path.clone,
-        reader_memory_budget_bytes: @reader_memory_budget_bytes,
-        writer_memory_budget_bytes: bytes,
-        num_threads: @num_threads,
-        schema_json: @schema_json.clone,
-        json_buffer_size: @json_buffer_size,
-        string_buffer_size: @string_buffer_size,
+      TantivyConfig.updated(
+        @index_path.clone,
+        @reader_memory_budget_bytes,
+        bytes,
+        @num_threads,
+        @schema_json.clone,
+        @json_buffer_size,
+        @string_buffer_size,
       ),
     )
   }
@@ -328,14 +352,14 @@ impl TantivyConfig {
     }
 
     Result.Ok(
-      TantivyConfig(
-        index_path: @index_path.clone,
-        reader_memory_budget_bytes: @reader_memory_budget_bytes,
-        writer_memory_budget_bytes: @writer_memory_budget_bytes,
-        num_threads: n,
-        schema_json: @schema_json.clone,
-        json_buffer_size: @json_buffer_size,
-        string_buffer_size: @string_buffer_size,
+      TantivyConfig.updated(
+        @index_path.clone,
+        @reader_memory_budget_bytes,
+        @writer_memory_budget_bytes,
+        n,
+        @schema_json.clone,
+        @json_buffer_size,
+        @string_buffer_size,
       ),
     )
   }
@@ -382,14 +406,14 @@ impl TantivyConfig {
     }
 
     Result.Ok(
-      TantivyConfig(
-        index_path: @index_path.clone,
-        reader_memory_budget_bytes: @reader_memory_budget_bytes,
-        writer_memory_budget_bytes: @writer_memory_budget_bytes,
-        num_threads: @num_threads,
-        schema_json: @schema_json.clone,
-        json_buffer_size: bytes,
-        string_buffer_size: @string_buffer_size,
+      TantivyConfig.updated(
+        @index_path.clone,
+        @reader_memory_budget_bytes,
+        @writer_memory_budget_bytes,
+        @num_threads,
+        @schema_json.clone,
+        bytes,
+        @string_buffer_size,
       ),
     )
   }
@@ -403,14 +427,14 @@ impl TantivyConfig {
     }
 
     Result.Ok(
-      TantivyConfig(
-        index_path: @index_path.clone,
-        reader_memory_budget_bytes: @reader_memory_budget_bytes,
-        writer_memory_budget_bytes: @writer_memory_budget_bytes,
-        num_threads: @num_threads,
-        schema_json: @schema_json.clone,
-        json_buffer_size: @json_buffer_size,
-        string_buffer_size: bytes,
+      TantivyConfig.updated(
+        @index_path.clone,
+        @reader_memory_budget_bytes,
+        @writer_memory_budget_bytes,
+        @num_threads,
+        @schema_json.clone,
+        @json_buffer_size,
+        bytes,
       ),
     )
   }

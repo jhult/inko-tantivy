@@ -10,8 +10,8 @@
 # called by the TantivyIndexManager facade.
 
 import input_validation (
-  validate_distance, validate_doc_id, validate_field_name, validate_limit,
-  validate_offset, validate_query,
+  MAX_SEARCH_LIMIT, validate_distance, validate_doc_id, validate_field_name,
+  validate_limit, validate_offset, validate_query,
 )
 import pointer_helpers (pointer_offset, read_usize, write_usize)
 import std.bytes (ByteArray)
@@ -96,6 +96,11 @@ fn pub search(
   match validate_offset(offset) {
     case Ok(_) -> {}
     case Error(e) -> return Result.Error('Invalid offset: ${e}')
+  }
+
+  # The FFI layer caps the pagination window at MAX_SEARCH_LIMIT
+  if (offset + limit) > MAX_SEARCH_LIMIT {
+    return Result.Error('Offset + limit exceeds maximum of ${MAX_SEARCH_LIMIT}')
   }
 
   # Convert query to C string
@@ -238,6 +243,12 @@ fn pub get_docs(
   doc_ids: Array[String],
 ) -> Result[Array[String], String] {
   if doc_ids.size == 0 { return Result.Ok([]) }
+
+  if doc_ids.size > MAX_SEARCH_LIMIT {
+    return Result.Error(
+      'Too many document IDs: ${doc_ids.size} exceeds maximum of ${MAX_SEARCH_LIMIT}',
+    )
+  }
 
   for doc_id in doc_ids.iter {
     match validate_doc_id(doc_id) {

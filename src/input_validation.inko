@@ -141,7 +141,7 @@ fn pub validate_limit(limit: Int) -> Result[Int, String] {
 fn pub validate_offset(offset: Int) -> Result[Int, String] {
   if offset < 0 { return Result.Error('Offset must be non-negative') }
 
-  if offset > 1_000_000_000 {
+  if offset > MAX_SEARCH_LIMIT {
     return Result.Error('Offset exceeds maximum value')
   }
 

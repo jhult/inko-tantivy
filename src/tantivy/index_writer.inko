@@ -8,7 +8,9 @@
 # adding and deleting documents from the Tantivy index. Functions take a raw
 # index pointer and are called by the TantivyIndexManager facade.
 
-import input_validation (validate_doc_id, validate_field_value)
+import input_validation (
+  MAX_SEARCH_LIMIT, validate_doc_id, validate_field_value,
+)
 import pointer_helpers (pointer_offset, pointer_to_int, write_usize)
 import std.bytes (ByteArray)
 import tantivy.ffi (
@@ -254,6 +256,12 @@ fn pub delete_documents(
   let doc_ids_count = doc_ids.size
 
   if doc_ids_count == 0 { return Result.Ok(0) }
+
+  if doc_ids_count > MAX_SEARCH_LIMIT {
+    return Result.Error(
+      'Too many document IDs: ${doc_ids_count} exceeds maximum of ${MAX_SEARCH_LIMIT}',
+    )
+  }
 
   # Convert array of strings to array of C string pointers
   # The _ctx keeps string buffers alive for the FFI call
