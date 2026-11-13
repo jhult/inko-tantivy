@@ -56,11 +56,11 @@ The Inko API exposes a subset of Tantivy's capabilities:
 - Autocomplete suggestions
 - Did-you-mean suggestions
 - Boolean query operators (AND, OR, NOT)
+- Result limits and pagination, with exact match counts via `count()`
 
 **⚠ Partially supported:**
 - Query builders with basic operators
 - Batch document indexing
-- Result limits and pagination
 
 **✗ Not currently supported:**
 - Highlighting (TantivyResult has a highlight field, but always returns None)
@@ -432,6 +432,13 @@ match results {
     }
   }
   case Error(e) -> std.stdio.Stdout.new.print("Search failed: ${e}")
+}
+
+# Count all matches for pagination. The count is exact and independent of
+# limit/offset, so use it as the `total` in paginated responses.
+match index.count('test') {
+  case Ok(total) -> std.stdio.Stdout.new.print('Total matches: ${total}')
+  case Error(e) -> std.stdio.Stdout.new.print("Count failed: ${e}")
 }
 
 # Commit changes

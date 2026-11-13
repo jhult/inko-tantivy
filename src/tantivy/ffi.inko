@@ -135,6 +135,13 @@ fn pub extern tantivy_index_search(
   error_out: Pointer[Uint8],
 ) -> Int32
 
+fn pub extern tantivy_index_count(
+  index: Pointer[Uint8],
+  query: Pointer[Uint8],
+  count_out: Pointer[Uint64],
+  error_out: Pointer[Uint8],
+) -> Int32
+
 fn pub extern tantivy_index_commit(
   index: Pointer[Uint8],
   error_out: Pointer[Uint8],

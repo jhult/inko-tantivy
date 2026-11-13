@@ -32,7 +32,7 @@ use tantivy::{
         bucket::TermsAggregation,
         AggregationCollector, Key,
     },
-    collector::{DocSetCollector, TopDocs},
+    collector::{Count, DocSetCollector, TopDocs},
     query::{BooleanQuery, PhrasePrefixQuery, QueryParser},
     schema::IndexRecordOption,
     schema::*,
@@ -1437,6 +1437,95 @@ pub unsafe extern "C" fn tantivy_index_search(
     *num_results_out = results_len;
 
     0
+}
+
+// Count the documents matching a query
+//
+// Returns the exact number of matching documents, independent of any
+// pagination window. This lets callers report a correct `total` for paginated
+// results without fetching every match.
+//
+// # Safety
+// The caller must ensure:
+// - `index` is a valid pointer to a TantivyIndexWrapper (returned by tantivy_index_open)
+// - `query` is a valid null-terminated C string
+// - `count_out` is a valid, non-null pointer to write the match count
+// - `error_out` is a valid, non-null pointer to a pointer where an error can be stored
+//
+// Undefined behavior if:
+// - `index`, `count_out`, or `error_out` is NULL
+// - `query` is NULL or not null-terminated
+//
+// # Memory Ownership
+// - Borrows: *mut TantivyIndexWrapper (not freed by this function)
+// - Borrows: query string (not freed by this function)
+// - Allocates: error_out on error (owned by caller, must free with tantivy_error_free)
+#[no_mangle]
+pub unsafe extern "C" fn tantivy_index_count(
+    index: *mut TantivyIndexWrapper,
+    query: *const c_char,
+    count_out: *mut size_t,
+    error_out: *mut *mut c_char,
+) -> c_int {
+    if error_out.is_null() {
+        eprintln!("[TANTIVY_FFI] error_out is NULL in tantivy_index_count");
+        return -1;
+    }
+
+    if count_out.is_null() {
+        *error_out = create_error_string("count_out is null");
+        return -1;
+    }
+    if index.is_null() {
+        *error_out = create_error_string("Index is null");
+        return -1;
+    }
+
+    let wrapper = &*index;
+
+    let query_str = match c_str_to_string(query) {
+        Ok(q) => q,
+        Err(_) => {
+            *error_out = create_error_string("Invalid query string");
+            return -1;
+        }
+    };
+
+    // Validate query length to prevent DoS attacks
+    if query_str.len() > MAX_QUERY_LENGTH {
+        *error_out = create_error_string(&format!(
+            "Query too long: {} bytes exceeds maximum of {} bytes",
+            query_str.len(),
+            MAX_QUERY_LENGTH
+        ));
+        return -1;
+    }
+
+    // Get default search fields
+    if wrapper.default_search_fields.is_empty() {
+        *error_out = create_error_string("No default search fields available");
+        return -1;
+    }
+
+    // Use the cached QueryParser and lenient parsing to match search behavior.
+    let (parsed_query, errors) = wrapper.query_parser.parse_query_lenient(&query_str);
+
+    if !errors.is_empty() && error_logging_enabled() {
+        eprintln!("Query parse warnings for '{}': {:?}", query_str, errors);
+    }
+
+    let searcher = wrapper.reader.searcher();
+
+    match searcher.search(&parsed_query, &Count) {
+        Ok(count) => {
+            *count_out = count;
+            0
+        }
+        Err(e) => {
+            *error_out = create_error_string(&format!("Count failed: {}", e));
+            -1
+        }
+    }
 }
 
 // Get document by ID

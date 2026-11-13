@@ -251,6 +251,19 @@ fn generate_ffi_constants(output_path: &PathBuf) {
 
     generate_ffi_function(
         &mut output,
+        "tantivy_index_count",
+        &[
+            ("index", "Pointer[Uint8]"),
+            ("query", "Pointer[Uint8]"),
+            ("count_out", "Pointer[Uint64]"),
+            ("error_out", "Pointer[Uint8]"),
+        ],
+        "Int32",
+        "",
+    );
+
+    generate_ffi_function(
+        &mut output,
         "tantivy_index_commit",
         &[("index", "Pointer[Uint8]"), ("error_out", "Pointer[Uint8]")],
         "Int32",

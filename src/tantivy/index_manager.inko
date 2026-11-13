@@ -159,6 +159,17 @@ impl TantivyIndexManager {
     }
   }
 
+  # Count the documents matching a query
+  #
+  # The result is the exact number of matches, independent of any pagination
+  # window, so it can be used as the `total` for paginated responses.
+  fn pub mut count(query: String) -> Result[Int, String] {
+    match @lifecycle.index_ptr {
+      case Some(idx) -> index_searcher.count(idx, query)
+      case None -> Result.Error('Index is not open')
+    }
+  }
+
   # Get a document by its ID
   fn pub mut get_doc(doc_id: String) -> Result[String, String] {
     match @lifecycle.index_ptr {

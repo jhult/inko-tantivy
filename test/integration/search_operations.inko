@@ -591,4 +591,188 @@ fn pub tests(t: mut Tests) {
 
     cleanup_test_index(path)
   })
+
+  # Count returns the exact number of matches, independent of pagination
+  t.test('Count returns exact match total', fn (t) {
+    let path = temp_index_path('search-count-001')
+    let config = match TantivyConfig.new(path) {
+      case Ok(c) -> c
+      case Error(_) -> {
+        cleanup_test_index(path)
+        return
+      }
+    }
+    let manager = TantivyIndexManager.new(config)
+
+    match manager.open {
+      case Ok(_) -> {}
+      case Error(_) -> {
+        t.true(false)
+
+        let _ = manager.close
+
+        cleanup_test_index(path)
+        return
+      }
+    }
+
+    # Five documents match "release", two do not
+    let mut i = 0
+
+    while i < 7 {
+      let doc_id = 'count-${i}'
+      let subject = if i < 5 { 'Release notes ${i}' } else { 'Other topic' }
+
+      match manager.add_doc(doc_id, [('subject', subject), ('body', 'body')]) {
+        case Ok(_) -> {}
+        case Error(_) -> {
+          t.true(false)
+
+          let _ = manager.close
+
+          cleanup_test_index(path)
+          return
+        }
+      }
+
+      i = i + 1
+    }
+
+    match manager.commit {
+      case Ok(_) -> {}
+      case Error(_) -> {
+        t.true(false)
+
+        let _ = manager.close
+
+        cleanup_test_index(path)
+        return
+      }
+    }
+
+    # The count must not be limited by the page size
+    match manager.count('release') {
+      case Ok(total) -> t.equal(total, 5)
+      case Error(_) -> t.true(false)
+    }
+
+    match manager.search('release', limit: 2, offset: 0) {
+      case Ok(results) -> {
+        t.equal(results.size, 2)
+
+        match manager.count('release') {
+          case Ok(total) -> t.equal(total, 5)
+          case Error(_) -> t.true(false)
+        }
+      }
+      case Error(_) -> t.true(false)
+    }
+
+    # The offset must not affect the count
+    match manager.search('release', limit: 2, offset: 4) {
+      case Ok(results) -> {
+        t.equal(results.size, 1)
+
+        match manager.count('release') {
+          case Ok(total) -> t.equal(total, 5)
+          case Error(_) -> t.true(false)
+        }
+      }
+      case Error(_) -> t.true(false)
+    }
+
+    # Queries with no matches count zero
+    match manager.count('nonexistentterm') {
+      case Ok(total) -> t.equal(total, 0)
+      case Error(_) -> t.true(false)
+    }
+
+    let _ = manager.close
+
+    cleanup_test_index(path)
+  })
+
+  # Count respects field filters such as a mailbox other than INBOX
+  t.test('Count with field filter', fn (t) {
+    let path = temp_index_path('search-count-002')
+    let config = match TantivyConfig.new(path) {
+      case Ok(c) -> c
+      case Error(_) -> {
+        cleanup_test_index(path)
+        return
+      }
+    }
+    let manager = TantivyIndexManager.new(config)
+
+    match manager.open {
+      case Ok(_) -> {}
+      case Error(_) -> {
+        t.true(false)
+
+        let _ = manager.close
+
+        cleanup_test_index(path)
+        return
+      }
+    }
+
+    let docs = [
+      ('inbox-1', 'INBOX'),
+      ('inbox-2', 'INBOX'),
+      ('inbox-3', 'INBOX'),
+      ('archive-1', 'Archive'),
+      ('archive-2', 'Archive'),
+    ]
+
+    for (doc_id, mailbox) in docs {
+      let fields = [
+        ('subject', 'Quarterly report'),
+        ('body', 'report body'),
+        ('mailbox', mailbox),
+      ]
+
+      match manager.add_doc(doc_id, fields) {
+        case Ok(_) -> {}
+        case Error(_) -> {
+          t.true(false)
+
+          let _ = manager.close
+
+          cleanup_test_index(path)
+          return
+        }
+      }
+    }
+
+    match manager.commit {
+      case Ok(_) -> {}
+      case Error(_) -> {
+        t.true(false)
+
+        let _ = manager.close
+
+        cleanup_test_index(path)
+        return
+      }
+    }
+
+    match manager.count('mailbox:INBOX') {
+      case Ok(total) -> t.equal(total, 3)
+      case Error(_) -> t.true(false)
+    }
+
+    match manager.count('mailbox:Archive') {
+      case Ok(total) -> t.equal(total, 2)
+      case Error(_) -> t.true(false)
+    }
+
+    match manager.count('subject:report') {
+      case Ok(total) -> t.equal(total, 5)
+      case Error(_) -> t.true(false)
+    }
+
+    let _ = manager.close
+
+    cleanup_test_index(path)
+  })
 }
