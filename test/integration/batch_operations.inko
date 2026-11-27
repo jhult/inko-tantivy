@@ -533,4 +533,47 @@ fn pub tests(t: mut Tests) {
 
     cleanup_test_index(path)
   })
+
+  t.test('Batch larger than MAX_BATCH_DOCS is rejected', fn (t) {
+    let path = temp_index_path('batch-too-large')
+    let config = match TantivyConfig.new(path) {
+      case Ok(c) -> c
+      case Error(_) -> {
+        cleanup_test_index(path)
+
+        return
+      }
+    }
+    let mut manager = TantivyIndexManager.new(config)
+
+    match manager.open {
+      case Ok(_) -> {}
+      case Error(_) -> {
+        t.true(true)
+
+        let _ = manager.close
+
+        cleanup_test_index(path)
+
+        return
+      }
+    }
+
+    let mut docs = []
+    let mut i = 0
+
+    while i < 10_001 {
+      docs.push(('doc-${i}', []))
+      i = i + 1
+    }
+
+    match manager.add_docs_batch(docs) {
+      case Ok(_) -> t.true(false)
+      case Error(e) -> t.true(e.contains?('exceeds maximum'))
+    }
+
+    let _ = manager.close
+
+    cleanup_test_index(path)
+  })
 }

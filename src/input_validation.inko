@@ -33,6 +33,10 @@ let pub MAX_QUERY_LENGTH = 10_240
 # Must match MAX_SEARCH_LIMIT in native/tantivy-c/src/lib.rs
 let pub MAX_SEARCH_LIMIT = 10_000
 
+# Maximum documents per batch operation
+# Must match MAX_BATCH_DOCS in native/tantivy-c/src/lib.rs
+let pub MAX_BATCH_DOCS = 10_000
+
 # Helper: Check if byte is a letter (a-z or A-Z)
 fn is_letter_byte(byte: Int) -> Bool {
   ((byte >= 97 and byte <= 122) or (byte >= 65 and byte <= 90))

@@ -1059,6 +1059,11 @@ pub unsafe extern "C" fn tantivy_index_add_doc(
         return -1;
     }
 
+    if num_fields > 0 && fields.is_null() {
+        *error_out = create_error_string("fields array is null");
+        return -1;
+    }
+
     let doc_id_str = match c_str_to_string(doc_id) {
         Ok(id) => id,
         Err(_) => {
@@ -1172,6 +1177,20 @@ pub unsafe extern "C" fn tantivy_index_add_docs_batch(
         return 0;
     }
 
+    // Reject oversized batches and null arrays before constructing slices.
+    if num_docs > MAX_BATCH_DOCS {
+        *error_out = create_error_string(&format!(
+            "Too many documents: {} exceeds maximum of {}",
+            num_docs, MAX_BATCH_DOCS
+        ));
+        return -1;
+    }
+
+    if documents.is_null() {
+        *error_out = create_error_string("documents array is null");
+        return -1;
+    }
+
     let id_field = match wrapper.schema.get_field("id") {
         Ok(field) => field,
         Err(e) => {
@@ -1213,6 +1232,12 @@ pub unsafe extern "C" fn tantivy_index_add_docs_batch(
         doc.add_text(id_field, &doc_id_str);
 
         // Add fields
+        if batch_doc.num_fields > 0 && batch_doc.fields.is_null() {
+            *error_out =
+                create_error_string(&format!("Document {}: fields array is null", added_count));
+            return added_count as c_int;
+        }
+
         let fields_slice = slice::from_raw_parts(batch_doc.fields, batch_doc.num_fields);
         for field in fields_slice {
             let key = match c_str_to_string(field.key) {
@@ -2768,6 +2793,56 @@ mod tests {
         let top = aggregate_terms_scan(&searcher, &tantivy::query::AllQuery, field, 1).unwrap();
 
         assert_eq!(top, vec![("red".to_string(), 15)]);
+    }
+
+    #[test]
+    fn test_add_docs_batch_rejects_unsafe_batches() {
+        let schema = email_schema();
+        let index = Index::create_in_ram(schema.clone());
+        let reader = index.reader().unwrap();
+        let writer = index.writer(50_000_000).unwrap();
+        let query_parser = QueryParser::for_index(&index, Vec::new());
+        let mut wrapper = TantivyIndexWrapper {
+            index,
+            reader,
+            writer,
+            schema,
+            default_search_fields: Vec::new(),
+            query_parser,
+            pending_changes: false,
+        };
+
+        // Oversized batch: rejected before the array is dereferenced.
+        let mut err: *mut c_char = std::ptr::null_mut();
+        let rc = unsafe {
+            tantivy_index_add_docs_batch(
+                &mut wrapper,
+                std::ptr::NonNull::<BatchDocument>::dangling().as_ptr(),
+                MAX_BATCH_DOCS + 1,
+                &mut err,
+            )
+        };
+        assert_eq!(rc, -1);
+        assert!(!err.is_null());
+        unsafe { tantivy_error_free(err) };
+
+        // Null documents array with a non-zero length.
+        let mut err: *mut c_char = std::ptr::null_mut();
+        let rc =
+            unsafe { tantivy_index_add_docs_batch(&mut wrapper, std::ptr::null(), 1, &mut err) };
+        assert_eq!(rc, -1);
+        assert!(!err.is_null());
+        unsafe { tantivy_error_free(err) };
+
+        // Null fields pointer with a non-zero field count.
+        let id = CString::new("doc").unwrap();
+        let batch_doc =
+            BatchDocument { doc_id: id.as_ptr(), fields: std::ptr::null(), num_fields: 1 };
+        let mut err: *mut c_char = std::ptr::null_mut();
+        let rc = unsafe { tantivy_index_add_docs_batch(&mut wrapper, &batch_doc, 1, &mut err) };
+        assert_eq!(rc, 0);
+        assert!(!err.is_null());
+        unsafe { tantivy_error_free(err) };
     }
 
     #[test]

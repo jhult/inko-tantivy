@@ -9,7 +9,8 @@
 # index pointer and are called by the TantivyIndexManager facade.
 
 import input_validation (
-  MAX_SEARCH_LIMIT, contains_nul_byte, validate_doc_id, validate_field_value,
+  MAX_BATCH_DOCS, MAX_SEARCH_LIMIT, contains_nul_byte, validate_doc_id,
+  validate_field_value,
 )
 import pointer_helpers (pointer_offset, pointer_to_int, write_usize)
 import std.bytes (ByteArray)
@@ -93,6 +94,12 @@ fn pub add_docs_batch(
   idx: Pointer[Uint8],
   docs: Array[(String, Array[(String, String)])],
 ) -> Result[Int, String] {
+  if docs.size > MAX_BATCH_DOCS {
+    return Result.Error(
+      'Too many documents: ${docs.size} exceeds maximum of ${MAX_BATCH_DOCS}',
+    )
+  }
+
   for (doc_id, fields) in docs.iter {
     match validate_doc_id(doc_id) {
       case Ok(_) -> {}
