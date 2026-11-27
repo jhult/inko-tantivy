@@ -43,6 +43,27 @@ fn is_digit_byte(byte: Int) -> Bool {
   (byte >= 48 and byte <= 57)
 }
 
+# Check whether a string contains an embedded NUL byte.
+#
+# Inko strings are passed to C as NUL-terminated pointers, so an embedded NUL
+# byte would truncate the value at the FFI boundary. Rust cannot detect this
+# because `CStr` stops at the first NUL, so reject it here before the call.
+fn pub contains_nul_byte(value: String) -> Bool {
+  let bytes = value.to_byte_array
+  let mut i = 0
+
+  while i < bytes.size {
+    match bytes.get(i) {
+      case Ok(byte) -> if byte == 0 { return true }
+      case Error(_) -> {}
+    }
+
+    i = i + 1
+  }
+
+  false
+}
+
 # Helper: Validate field name format matches Rust regex: ^[a-zA-Z_][a-zA-Z0-9_]*$
 # Field names must:
 # 1. Start with a letter or underscore
@@ -78,6 +99,10 @@ fn pub is_valid_field_name_format(name: String) -> Bool {
 fn pub validate_doc_id(doc_id: String) -> Result[String, String] {
   if doc_id.size == 0 { return Result.Error('Document ID cannot be empty') }
 
+  if contains_nul_byte(doc_id) {
+    return Result.Error('Document ID must not contain NUL bytes')
+  }
+
   if doc_id.size > MAX_DOC_ID_LENGTH {
     return Result.Error('Document ID exceeds maximum length')
   }
@@ -90,6 +115,10 @@ fn pub validate_doc_id(doc_id: String) -> Result[String, String] {
 # letters, numbers, and underscores
 fn pub validate_field_name(name: String) -> Result[String, String] {
   if name.size == 0 { return Result.Error('Field name cannot be empty') }
+
+  if contains_nul_byte(name) {
+    return Result.Error('Field name must not contain NUL bytes')
+  }
 
   if !is_valid_field_name_format(name) {
     return Result.Error(
@@ -106,6 +135,10 @@ fn pub validate_field_name(name: String) -> Result[String, String] {
 
 # Validate field value
 fn pub validate_field_value(value: String) -> Result[String, String] {
+  if contains_nul_byte(value) {
+    return Result.Error('Field value must not contain NUL bytes')
+  }
+
   if value.size > MAX_FIELD_VALUE_LENGTH {
     return Result.Error(
       'Field value too large: ${value.size} bytes exceeds maximum of ${MAX_FIELD_VALUE_LENGTH} bytes',
@@ -118,6 +151,10 @@ fn pub validate_field_value(value: String) -> Result[String, String] {
 # Validate query string
 fn pub validate_query(query: String) -> Result[String, String] {
   if query.size == 0 { return Result.Error('Query string cannot be empty') }
+
+  if contains_nul_byte(query) {
+    return Result.Error('Query string must not contain NUL bytes')
+  }
 
   if query.size > MAX_QUERY_LENGTH {
     return Result.Error('Query string exceeds maximum length')

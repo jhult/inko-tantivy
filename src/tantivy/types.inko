@@ -7,6 +7,7 @@
 # This module contains all shared types used across the tantivy modules:
 # result types, configuration, and default constants.
 
+import input_validation (contains_nul_byte)
 import pointer_helpers (pointer_offset, pointer_to_int, write_usize)
 import std.bytes (ByteArray)
 import std.fs.path (Path)
@@ -224,6 +225,10 @@ impl TantivyConfig {
   # - date, size (u64, indexed)
   # - flags, labels, attachments, thread_id, in_reply_to, references (strings)
   fn pub with_schema_json(schema: String) -> Result[TantivyConfig, String] {
+    if contains_nul_byte(schema) {
+      return Result.Error('schema_json must not contain NUL bytes')
+    }
+
     Result.Ok(
       TantivyConfig.updated(
         @index_path.clone,
@@ -240,6 +245,10 @@ impl TantivyConfig {
   # Validate index path to prevent directory traversal attacks
   fn pub static validate_index_path(path: String) -> Result[Bool, String] {
     if path.size == 0 { return Result.Error('index_path cannot be empty') }
+
+    if contains_nul_byte(path) {
+      return Result.Error('index_path must not contain NUL bytes')
+    }
 
     let path_obj = Path.new(path)
 

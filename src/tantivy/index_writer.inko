@@ -9,7 +9,7 @@
 # index pointer and are called by the TantivyIndexManager facade.
 
 import input_validation (
-  MAX_SEARCH_LIMIT, validate_doc_id, validate_field_value,
+  MAX_SEARCH_LIMIT, contains_nul_byte, validate_doc_id, validate_field_value,
 )
 import pointer_helpers (pointer_offset, pointer_to_int, write_usize)
 import std.bytes (ByteArray)
@@ -40,6 +40,10 @@ fn pub add_doc(
   for (field_name, field_value) in fields.iter {
     if field_name.size == 0 {
       return Result.Error('Field name cannot be empty')
+    }
+
+    if contains_nul_byte(field_name) {
+      return Result.Error('Field name must not contain NUL bytes')
     }
 
     match validate_field_value(field_value) {
@@ -98,6 +102,10 @@ fn pub add_docs_batch(
     for (field_name, field_value) in fields.iter {
       if field_name.size == 0 {
         return Result.Error('Field name cannot be empty')
+      }
+
+      if contains_nul_byte(field_name) {
+        return Result.Error('Field name must not contain NUL bytes')
       }
 
       match validate_field_value(field_value) {

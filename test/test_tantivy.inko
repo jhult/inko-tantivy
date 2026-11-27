@@ -26,6 +26,25 @@ fn pub tests(t: mut Tests) {
     }
   })
 
+  t.test('TantivyConfig.new rejects path with NUL byte', fn (t) {
+    match TantivyConfig.new('/tmp/nul\0path') {
+      case Error(msg) -> t.true(msg.contains?('NUL'))
+      case Ok(_) -> t.true(false)
+    }
+  })
+
+  t.test('TantivyConfig rejects schema JSON with NUL byte', fn (t) {
+    match TantivyConfig.new('/tmp/tantivy-test-index') {
+      case Error(_) -> t.true(false)
+      case Ok(config) -> {
+        match config.with_schema_json('{"fields":[]}\0') {
+          case Error(msg) -> t.true(msg.contains?('NUL'))
+          case Ok(_) -> t.true(false)
+        }
+      }
+    }
+  })
+
   t.test('TantivyConfig.new accepts valid path', fn (t) {
     match TantivyConfig.new('/tmp/tantivy-test-index') {
       case Ok(config) -> {

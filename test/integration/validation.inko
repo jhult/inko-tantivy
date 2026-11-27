@@ -208,4 +208,56 @@ fn pub tests(t: mut Tests) {
 
     cleanup_test_index(path)
   })
+
+  t.test('Document ID with embedded NUL byte is rejected', fn (t) {
+    let path = temp_index_path('validation-nul-id')
+    let config = match TantivyConfig.new(path) {
+      case Ok(c) -> c
+      case Error(_) -> {
+        cleanup_test_index(path)
+        return
+      }
+    }
+    let mut manager = TantivyIndexManager.new(config)
+
+    match manager.open {
+      case Ok(_) -> {
+        match manager.add_doc('doc\0id', [('subject', 'value')]) {
+          case Ok(_) -> t.true(false)
+          case Error(e) -> t.true(e.contains?('NUL'))
+        }
+      }
+      case Error(_) -> t.true(false)
+    }
+
+    let _ = manager.close
+
+    cleanup_test_index(path)
+  })
+
+  t.test('Field value with embedded NUL byte is rejected', fn (t) {
+    let path = temp_index_path('validation-nul-value')
+    let config = match TantivyConfig.new(path) {
+      case Ok(c) -> c
+      case Error(_) -> {
+        cleanup_test_index(path)
+        return
+      }
+    }
+    let mut manager = TantivyIndexManager.new(config)
+
+    match manager.open {
+      case Ok(_) -> {
+        match manager.add_doc('nul-value', [('subject', 'a\0b')]) {
+          case Ok(_) -> t.true(false)
+          case Error(e) -> t.true(e.contains?('NUL'))
+        }
+      }
+      case Error(_) -> t.true(false)
+    }
+
+    let _ = manager.close
+
+    cleanup_test_index(path)
+  })
 }
