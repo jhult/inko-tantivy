@@ -856,4 +856,87 @@ fn pub tests(t: mut Tests) {
 
     cleanup_test_index(path)
   })
+
+  # Scores are f32 values widened to Float; they must remain usable for ranking.
+  t.test('Search results are ordered by descending score', fn (t) {
+    let path = temp_index_path('search-score-order')
+    let config = match TantivyConfig.new(path) {
+      case Ok(c) -> c
+      case Error(_) -> {
+        cleanup_test_index(path)
+        return
+      }
+    }
+    let manager = TantivyIndexManager.new(config)
+
+    match manager.open {
+      case Ok(_) -> {}
+      case Error(_) -> {
+        t.true(false)
+
+        let _ = manager.close
+
+        cleanup_test_index(path)
+        return
+      }
+    }
+
+    let docs = [
+      (
+        'score-heavy',
+        [('subject', 'project project project'), ('body', 'project')],
+      ),
+      ('score-light', [('subject', 'project update'), ('body', 'notes')]),
+      ('score-none', [('subject', 'lunch plans'), ('body', 'food')]),
+    ]
+
+    for (doc_id, fields) in docs {
+      match manager.add_doc(doc_id, fields) {
+        case Ok(_) -> {}
+        case Error(_) -> {
+          t.true(false)
+
+          let _ = manager.close
+
+          cleanup_test_index(path)
+          return
+        }
+      }
+    }
+
+    match manager.commit {
+      case Ok(_) -> {}
+      case Error(_) -> {
+        t.true(false)
+
+        let _ = manager.close
+
+        cleanup_test_index(path)
+        return
+      }
+    }
+
+    match manager.search('subject:project', limit: 10, offset: 0) {
+      case Ok(results) -> {
+        t.equal(results.size, 2)
+
+        let mut previous = results.get(0).or_panic.score
+
+        t.true(previous > 0.0)
+
+        for result in results.iter {
+          # Non-increasing scores: ranking order must be preserved.
+          t.true(result.score <= previous)
+          t.true(result.score > 0.0)
+
+          previous = result.score
+        }
+      }
+      case Error(_) -> t.true(false)
+    }
+
+    let _ = manager.close
+
+    cleanup_test_index(path)
+  })
 }

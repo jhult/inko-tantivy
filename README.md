@@ -21,7 +21,7 @@ Search result scores are f32 precision in Tantivy for performance. They are repr
 - Avoid exact equality comparisons on scores (e.g., `score_a == score_b`)
 - Small differences (< 1e-7) between scores are likely due to f32 rounding
 - When displaying scores, round to reasonable precision (4-6 decimal places)
-- Scores range from 0.0 to 1.0 for BM25 scoring
+- BM25 scores are non-negative but not normalized to a fixed range
 
 **Recommended practices:**
 
@@ -38,7 +38,9 @@ let sorted = results.sort(fn (a, b) -> { b.score <=> a.score })
 
 **Test coverage:**
 
-See `test/test_score_precision.inko` for comprehensive tests covering f32 to f64 conversion, edge cases (zero, negative values), and comparison behavior.
+The search integration tests in `test/integration/search_operations.inko`
+cover result ordering by descending score and the score values exposed for
+`TantivyResult`.
 
 ## API Differences and Limitations
 
@@ -227,7 +229,7 @@ wget https://github.com/jhult/inko-tantivy/releases/latest/download/linux_x64_ta
 # (see [Download from GitHub Releases](#option-3-download-from-github-releases) for all files)
 
 # Run your Inko program
-inko run src/main.inko
+inko run your_program.inko
 ```
 
 **Option B: System library path**
@@ -236,19 +238,19 @@ inko run src/main.inko
 sudo cp libtantivy_c.so /usr/local/lib/
 
 # Run from anywhere
-inko run src/main.inko
+inko run your_program.inko
 ```
 
 **Option C: LD_LIBRARY_PATH (Linux)**
 ```bash
 export LD_LIBRARY_PATH=/path/to/library:$LD_LIBRARY_PATH
-inko run src/main.inko
+inko run your_program.inko
 ```
 
 **Option D: DYLD_LIBRARY_PATH (macOS)**
 ```bash
 export DYLD_LIBRARY_PATH=/path/to/library:$DYLD_LIBRARY_PATH
-inko run src/main.inko
+inko run your_program.inko
 ```
 
 ## Usage
@@ -638,9 +640,10 @@ for suggestion in suggestions.or_panic {
 
 The library consists of:
 
-- [`src/tantivy.inko`](src/tantivy.inko) - Main FFI bindings and `TantivyIndexManager`
+- [`src/tantivy/index_manager.inko`](src/tantivy/index_manager.inko) - High-level `TantivyIndexManager` API
+- [`src/tantivy/ffi.inko`](src/tantivy/ffi.inko) - FFI declarations and C struct layout constants
 - [`src/pointer_helpers.inko`](src/pointer_helpers.inko) - Pointer arithmetic helpers for FFI
-- [`src/marshal.inko`](src/marshal.inko) - C marshalling utilities
+- [`src/tantivy/marshal.inko`](src/tantivy/marshal.inko) - C marshalling utilities
 - [`native/tantivy-c/`](native/tantivy-c/) - Rust cdylib wrapper exposing C API
 
 ## Memory Safety

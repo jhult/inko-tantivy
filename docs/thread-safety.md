@@ -346,7 +346,13 @@ batch_indexer.index_docs(large_doc_array)
 
 ## Testing Concurrent Access
 
-See `test/test_concurrency.inko` for concurrent access tests covering:
+The library does not start background threads for search, and concurrent access
+is governed by how the application instantiates and shares
+`TantivyIndexManager`. The automated suite covers thread-count and memory-budget
+validation in `test/test_tantivy.inko`.
+
+Applications that share an index across processes should exercise these
+scenarios themselves:
 - Multiple readers
 - Single writer + multiple readers
 - Batch operations across processes

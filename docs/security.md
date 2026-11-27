@@ -114,22 +114,43 @@ of `native/tantivy-c/src/lib.rs`.
 The library includes basic path validation to prevent obvious directory traversal attempts:
 
 ```inko
-fn validate_index_path(path: String) -> Result[Bool, String] {
-  # Reject paths containing '..' to prevent directory traversal
-  if path.contains?('..') {
+import std.fs.path (Path)
+
+fn pub static validate_index_path(path: String) -> Result[Bool, String] {
+  if path.size == 0 { return Result.Error('index_path cannot be empty') }
+
+  if contains_nul_byte(path) {
+    return Result.Error('index_path must not contain NUL bytes')
+  }
+
+  # Path.components normalizes the path before checking for traversal.
+  for component in Path.new(path).components {
+    match component {
+      case '..' -> {
+        return Result.Error(
+          'index_path cannot contain ".." (directory traversal not allowed)',
+        )
+      }
+      case _ -> {}
+    }
+  }
+
+  # Reject encoded or obfuscated traversal sequences.
+  if path.contains?('%2e') or path.contains?('%2E') {
     return Result.Error(
-      'index_path cannot contain ".." (directory traversal not allowed)',
+      'index_path contains suspicious characters (potential path encoding attack)',
     )
   }
-  
-  # Reject empty paths
-  if path.size == 0 {
-    return Result.Error('index_path cannot be empty')
+
+  if path.contains?('...') or path.contains?('....') {
+    return Result.Error('index_path contains suspicious dot sequences')
   }
-  
+
   Result.Ok(true)
 }
 ```
+
+See `src/tantivy/types.inko` for the full implementation.
 
 **Important:** This is **basic validation** and does not provide complete protection against path-based attacks. See [Path Security](#path-security) below for comprehensive guidance.
 
