@@ -365,6 +365,61 @@ fn pub tests(t: mut Tests) {
     cleanup_test_index(path)
   })
 
+  # A malformed batch must not queue any documents, so retrying after fixing
+  # the bad document cannot create duplicates.
+  t.test('Invalid batch is rejected atomically', fn (t) {
+    let path = temp_index_path('batch-atomic')
+    let config = match TantivyConfig.new(path) {
+      case Ok(c) -> c
+      case Error(_) -> {
+        cleanup_test_index(path)
+        return
+      }
+    }
+    let mut manager = TantivyIndexManager.new(config)
+
+    match manager.open {
+      case Ok(_) -> {}
+      case Error(_) -> {
+        t.true(false)
+
+        let _ = manager.close
+
+        cleanup_test_index(path)
+        return
+      }
+    }
+
+    # The first document is valid; the second fails u64 parsing for `size`.
+    let docs = [
+      ('batch-valid', [('subject', 'Valid'), ('body', 'Content')]),
+      ('batch-invalid', [('size', 'not-a-number')]),
+    ]
+
+    match manager.add_docs_batch(docs) {
+      case Ok(_) -> t.true(false)
+      case Error(e) -> {
+        t.true(e.contains?('no documents were added'))
+        t.true(e.contains?('Document 1'))
+      }
+    }
+
+    match manager.commit {
+      case Ok(_) -> {}
+      case Error(_) -> t.true(false)
+    }
+
+    # The valid document from the rejected batch must not have been queued.
+    match manager.get_doc('batch-valid') {
+      case Ok(_) -> t.true(false)
+      case Error(_) -> t.true(true)
+    }
+
+    let _ = manager.close
+
+    cleanup_test_index(path)
+  })
+
   # Test batch with empty array
   t.test('Add empty batch of documents', fn (t) {
     let path = temp_index_path('039')

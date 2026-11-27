@@ -1230,6 +1230,12 @@ pub unsafe extern "C" fn tantivy_index_add_doc(
 
 // Add multiple documents in a batch (more efficient than individual add_doc calls)
 //
+// Validation is all-or-nothing: every document is built and validated before any
+// document is queued on the writer. If any document is invalid, nothing is
+// added and the call returns -1. If the writer itself rejects a document after
+// validation, the documents queued so far remain uncommitted and the error
+// message reports how many were queued.
+//
 // # Safety
 // The caller must ensure:
 // - `index` is a valid pointer to a TantivyIndexWrapper (returned by tantivy_index_open)
@@ -1287,30 +1293,36 @@ pub unsafe extern "C" fn tantivy_index_add_docs_batch(
     };
 
     let docs_slice = slice::from_raw_parts(documents, num_docs);
-    let mut added_count = 0;
 
-    for batch_doc in docs_slice {
-        // Validate field count for this document
+    // Validate and build every document before touching the writer. This makes
+    // a malformed batch all-or-nothing: no documents are queued when any
+    // document fails validation, so retrying the batch cannot create duplicates.
+    let mut prepared: Vec<(String, tantivy::TantivyDocument)> = Vec::with_capacity(num_docs);
+
+    for (index, batch_doc) in docs_slice.iter().enumerate() {
         if batch_doc.num_fields > MAX_FIELDS_PER_DOCUMENT {
             *error_out = create_error_string(&format!(
-                "Document {}: too many fields ({} exceeds maximum of {})",
-                added_count, batch_doc.num_fields, MAX_FIELDS_PER_DOCUMENT
+                "Document {}: too many fields ({} exceeds maximum of {}); no documents were added",
+                index, batch_doc.num_fields, MAX_FIELDS_PER_DOCUMENT
             ));
-            return added_count as c_int;
+            return -1;
         }
 
         let doc_id_str = match c_str_to_string(batch_doc.doc_id) {
             Ok(id) => id,
             Err(_) => {
-                *error_out =
-                    create_error_string(&format!("Document {}: invalid doc_id", added_count));
-                return added_count as c_int;
+                *error_out = create_error_string(&format!(
+                    "Document {}: invalid doc_id; no documents were added",
+                    index
+                ));
+                return -1;
             }
         };
 
         if let Err(e) = validate_doc_id(&doc_id_str) {
-            *error_out = create_error_string(&format!("Document {}: {}", added_count, e));
-            return added_count as c_int;
+            *error_out =
+                create_error_string(&format!("Document {}: {}; no documents were added", index, e));
+            return -1;
         }
 
         let mut doc = tantivy::doc!();
@@ -1320,9 +1332,11 @@ pub unsafe extern "C" fn tantivy_index_add_docs_batch(
 
         // Add fields
         if batch_doc.num_fields > 0 && batch_doc.fields.is_null() {
-            *error_out =
-                create_error_string(&format!("Document {}: fields array is null", added_count));
-            return added_count as c_int;
+            *error_out = create_error_string(&format!(
+                "Document {}: fields array is null; no documents were added",
+                index
+            ));
+            return -1;
         }
 
         let fields_slice = slice::from_raw_parts(batch_doc.fields, batch_doc.num_fields);
@@ -1340,44 +1354,55 @@ pub unsafe extern "C" fn tantivy_index_add_docs_batch(
             // Validate field value length
             if value.len() > MAX_FIELD_VALUE_LENGTH {
                 *error_out = create_error_string(&format!(
-                    "Document {}: field '{}' value too large ({} bytes exceeds maximum of {} bytes)",
-                    added_count,
+                    "Document {}: field '{}' value too large ({} bytes exceeds maximum of {} bytes); no documents were added",
+                    index,
                     key,
                     value.len(),
                     MAX_FIELD_VALUE_LENGTH
                 ));
-                return added_count as c_int;
+                return -1;
             }
 
             // Add field to document using shared helper
-            match add_field_to_doc(&mut doc, &wrapper.schema, &key, &value, Some(added_count)) {
+            match add_field_to_doc(&mut doc, &wrapper.schema, &key, &value, Some(index)) {
                 Ok(()) => {}
                 Err(e) => {
-                    *error_out = create_error_string(&e);
-                    return added_count as c_int;
+                    *error_out = create_error_string(&format!("{}; no documents were added", e));
+                    return -1;
                 }
             }
         }
 
-        // Upsert: remove any previously indexed document with this ID so that
-        // re-indexing an ID replaces it instead of appending a duplicate.
-        wrapper.writer.delete_term(tantivy::Term::from_field_text(id_field, &doc_id_str));
+        prepared.push((doc_id_str, doc));
+    }
 
-        // Add document to writer
+    // Apply the prepared documents. Upsert semantics: remove any previously
+    // indexed document with the same ID so re-indexing replaces it.
+    for (index, (doc_id, doc)) in prepared.into_iter().enumerate() {
+        wrapper.writer.delete_term(tantivy::Term::from_field_text(id_field, &doc_id));
+
         match wrapper.writer.add_document(doc) {
             Ok(_) => {
-                added_count += 1;
                 wrapper.pending_changes = true;
             }
             Err(e) => {
-                *error_out =
-                    create_error_string(&format!("Failed to add document {}: {}", added_count, e));
-                return added_count as c_int;
+                // Writer-level failures are not recoverable here: the already
+                // queued documents cannot be rolled back without discarding
+                // changes made before this batch. Report exactly how far the
+                // batch got so the caller can retry only the remaining IDs.
+                *error_out = create_error_string(&format!(
+                    "Failed to add document {} of {}: {}; documents 0..{} were queued and remain uncommitted",
+                    index,
+                    num_docs,
+                    e,
+                    index
+                ));
+                return index as c_int;
             }
         }
     }
 
-    added_count as c_int
+    num_docs as c_int
 }
 
 // Delete a document
@@ -3292,7 +3317,54 @@ mod tests {
             BatchDocument { doc_id: id.as_ptr(), fields: std::ptr::null(), num_fields: 1 };
         let mut err: *mut c_char = std::ptr::null_mut();
         let rc = unsafe { tantivy_index_add_docs_batch(&mut wrapper, &batch_doc, 1, &mut err) };
-        assert_eq!(rc, 0);
+        assert_eq!(rc, -1);
+        assert!(!err.is_null());
+        unsafe { tantivy_error_free(err) };
+    }
+
+    #[test]
+    fn test_add_docs_batch_validation_is_atomic() {
+        let schema = email_schema();
+        let index = Index::create_in_ram(schema.clone());
+        let reader = index.reader().unwrap();
+        let writer = index.writer(50_000_000).unwrap();
+        let query_parser = QueryParser::for_index(&index, Vec::new());
+        let mut wrapper = TantivyIndexWrapper {
+            index,
+            reader,
+            writer,
+            schema,
+            default_search_fields: Vec::new(),
+            query_parser,
+            pending_changes: false,
+        };
+
+        let valid_id = CString::new("valid-1").unwrap();
+        let valid_key = CString::new("subject").unwrap();
+        let valid_value = CString::new("hello").unwrap();
+        let valid_fields = [DocField { key: valid_key.as_ptr(), value: valid_value.as_ptr() }];
+
+        let bad_id = CString::new("bad-1").unwrap();
+        // `size` is a u64 field, so a non-numeric value fails validation.
+        let bad_key = CString::new("size").unwrap();
+        let bad_value = CString::new("not-a-number").unwrap();
+        let bad_fields = [DocField { key: bad_key.as_ptr(), value: bad_value.as_ptr() }];
+
+        let batch = [
+            BatchDocument {
+                doc_id: valid_id.as_ptr(),
+                fields: valid_fields.as_ptr(),
+                num_fields: 1,
+            },
+            BatchDocument { doc_id: bad_id.as_ptr(), fields: bad_fields.as_ptr(), num_fields: 1 },
+        ];
+
+        let mut err: *mut c_char = std::ptr::null_mut();
+        let rc = unsafe { tantivy_index_add_docs_batch(&mut wrapper, batch.as_ptr(), 2, &mut err) };
+
+        // The whole batch is rejected: the valid first document is not queued.
+        assert_eq!(rc, -1);
+        assert!(!wrapper.pending_changes);
         assert!(!err.is_null());
         unsafe { tantivy_error_free(err) };
     }
