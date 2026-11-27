@@ -959,6 +959,18 @@ fn aggregate_terms_fast(
     Ok(output)
 }
 
+// Reject aggregations whose match count exceeds MAX_AGGREGATION_DOCS.
+fn check_aggregation_doc_limit(match_count: usize) -> tantivy::Result<()> {
+    if match_count > MAX_AGGREGATION_DOCS {
+        return Err(tantivy::TantivyError::InvalidArgument(format!(
+            "Aggregation matched {} documents, exceeding the maximum of {}",
+            match_count, MAX_AGGREGATION_DOCS
+        )));
+    }
+
+    Ok(())
+}
+
 // Aggregate terms by scanning every matching document.
 //
 // This fallback is used for fields that are not fast fields (including indexes
@@ -970,16 +982,14 @@ fn aggregate_terms_scan(
     field: Field,
     limit: usize,
 ) -> tantivy::Result<Vec<(String, u64)>> {
+    // Enforce the cap before materializing the doc set. `DocSetCollector`
+    // allocates an entry per matching document, so checking after collecting
+    // would still hold an arbitrarily large set in memory.
+    let match_count = searcher.search(query, &Count)?;
+
+    check_aggregation_doc_limit(match_count)?;
+
     let docs = searcher.search(query, &DocSetCollector)?;
-
-    if docs.len() > MAX_AGGREGATION_DOCS {
-        return Err(tantivy::TantivyError::InvalidArgument(format!(
-            "Aggregation matched {} documents, exceeding the maximum of {}",
-            docs.len(),
-            MAX_AGGREGATION_DOCS
-        )));
-    }
-
     let mut counter: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
 
     for address in docs {
@@ -3443,6 +3453,15 @@ mod tests {
         assert!(add_field_to_doc(&mut doc, &schema, "active", "maybe", None).is_err());
         assert!(add_field_to_doc(&mut doc, &schema, "active", "TRUE", None).is_ok());
         assert!(add_field_to_doc(&mut doc, &schema, "active", "0", None).is_ok());
+    }
+
+    #[test]
+    fn test_check_aggregation_doc_limit() {
+        assert!(check_aggregation_doc_limit(0).is_ok());
+        assert!(check_aggregation_doc_limit(MAX_AGGREGATION_DOCS).is_ok());
+
+        let err = check_aggregation_doc_limit(MAX_AGGREGATION_DOCS + 1).unwrap_err();
+        assert!(err.to_string().contains("exceeding the maximum"));
     }
 
     #[test]
