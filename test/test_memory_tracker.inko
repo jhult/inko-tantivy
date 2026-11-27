@@ -1,0 +1,114 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import memory_tracker (MemoryTracker)
+import std.test (Tests)
+
+fn pub tests(t: mut Tests) {
+  t.test('record_allocation is a no-op while stopped', fn (t) {
+    let mut tracker = MemoryTracker.new('stopped')
+
+    tracker.record_allocation('query_buffers', 512)
+
+    t.equal(tracker.allocations, 0)
+    t.equal(tracker.bytes_allocated, 0)
+    t.equal(tracker.allocations_by_type.size, 0)
+    t.equal(tracker.bytes_by_type.size, 0)
+  })
+
+  t.test('record_allocation aggregates by type', fn (t) {
+    let mut tracker = MemoryTracker.new('aggregate')
+
+    tracker.start
+
+    tracker.record_allocation('query_buffers', 100)
+    tracker.record_allocation('result_objects', 40)
+    tracker.record_allocation('query_buffers', 200)
+    tracker.record_allocation('query_buffers', 300)
+    tracker.record_allocation('result_objects', 60)
+
+    tracker.stop
+
+    t.equal(tracker.allocations, 5)
+    t.equal(tracker.bytes_allocated, 700)
+
+    let allocations = tracker.allocations_by_type
+
+    t.equal(allocations.size, 2)
+    t.equal(allocations.get(0).or_panic.0, 'query_buffers')
+    t.equal(allocations.get(0).or_panic.1, 3)
+    t.equal(allocations.get(1).or_panic.0, 'result_objects')
+    t.equal(allocations.get(1).or_panic.1, 2)
+
+    let bytes = tracker.bytes_by_type
+
+    t.equal(bytes.size, 2)
+    t.equal(bytes.get(0).or_panic.0, 'query_buffers')
+    t.equal(bytes.get(0).or_panic.1, 600)
+    t.equal(bytes.get(1).or_panic.0, 'result_objects')
+    t.equal(bytes.get(1).or_panic.1, 100)
+  })
+
+  t.test('record_allocation stays correct across many types', fn (t) {
+    let mut tracker = MemoryTracker.new('many')
+
+    tracker.start
+
+    let types = [
+      'alpha',
+      'beta',
+      'gamma',
+      'delta',
+      'epsilon',
+      'zeta',
+      'eta',
+      'theta',
+    ]
+
+    let mut i = 0
+
+    while i < 1000 {
+      let ty = types.get(i % types.size).or_panic
+
+      tracker.record_allocation(ty, 10)
+
+      i = i + 1
+    }
+
+    tracker.stop
+
+    t.equal(tracker.allocations, 1000)
+    t.equal(tracker.bytes_allocated, 10000)
+    t.equal(tracker.allocations_by_type.size, types.size)
+
+    for (_, count) in tracker.allocations_by_type.iter {
+      # 1000 allocations spread evenly over 8 types
+      t.equal(count, 125)
+    }
+
+    for (_, bytes) in tracker.bytes_by_type.iter { t.equal(bytes, 1250) }
+  })
+
+  t.test('reset clears aggregation state', fn (t) {
+    let mut tracker = MemoryTracker.new('reset')
+
+    tracker.start
+    tracker.record_allocation('query_buffers', 100)
+    tracker.record_allocation('query_buffers', 100)
+    tracker.reset
+
+    t.equal(tracker.allocations, 0)
+    t.equal(tracker.bytes_allocated, 0)
+    t.equal(tracker.allocations_by_type.size, 0)
+    t.equal(tracker.bytes_by_type.size, 0)
+
+    # Recording after a reset starts from scratch.
+    tracker.record_allocation('query_buffers', 50)
+
+    t.equal(tracker.allocations, 1)
+    t.equal(tracker.bytes_allocated, 50)
+    t.equal(tracker.allocations_by_type.size, 1)
+    t.equal(tracker.allocations_by_type.get(0).or_panic.1, 1)
+  })
+}

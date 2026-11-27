@@ -15,6 +15,7 @@
 #   tracker.stop
 #   tracker.print_summary
 
+import std.map (Map)
 import std.stdio (Stdout)
 
 type pub MemoryTracker {
@@ -22,44 +23,18 @@ type pub MemoryTracker {
   let mut @bytes_allocated: Int
   let mut @allocations_by_type: Array[(String, Int)]
   let mut @bytes_by_type: Array[(String, Int)]
+  let mut @type_indexes: Map[String, Int]
   let mut @tracking: Bool
   let @name: String
 }
 
 fn sort_tuple_by_second_desc(data: Array[(String, Int)]) -> Array[(String, Int)]
 {
-  let mut i = 0
+  let mut sorted = data
 
-  while i < data.size {
-    let mut max_j = i
-    let mut j = i + 1
+  sorted.sort_by(fn (a, b) { b.1.cmp(a.1) })
 
-    while j < data.size {
-      match data.get(j) {
-        case Ok((_, val_j)) -> {
-          match data.get(max_j) {
-            case Ok((_, val_max)) -> if val_j > val_max { max_j = j }
-            case Error(_) -> {}
-          }
-        }
-        case Error(_) -> {}
-      }
-
-      j = j + 1
-    }
-
-    let temp = data.get(i).or_panic
-    let temp_val = data.get(max_j).or_panic
-    let temp_clone = (temp.0.clone, temp.1)
-    let temp_val_clone = (temp_val.0.clone, temp_val.1)
-
-    data.set(i, temp_val_clone)
-    data.set(max_j, temp_clone)
-
-    i = i + 1
-  }
-
-  data
+  sorted
 }
 
 impl MemoryTracker {
@@ -69,6 +44,7 @@ impl MemoryTracker {
       bytes_allocated: 0,
       allocations_by_type: [],
       bytes_by_type: [],
+      type_indexes: Map.new,
       tracking: false,
       name: name,
     )
@@ -87,6 +63,7 @@ impl MemoryTracker {
     @bytes_allocated = 0
     @allocations_by_type = []
     @bytes_by_type = []
+    @type_indexes.clear
   }
 
   fn pub mut record_allocation(allocation_type: String, bytes: Int) {
@@ -95,43 +72,22 @@ impl MemoryTracker {
     @allocations = @allocations + 1
     @bytes_allocated = @bytes_allocated + bytes
 
-    let mut found = false
-    let mut i = 0
+    # The index map keeps updates O(1); the arrays preserve insertion order for
+    # callers that inspect the per-type breakdown.
+    match @type_indexes.get(allocation_type) {
+      case Ok(i) -> {
+        let count = @allocations_by_type.get(i).or_panic.1
+        let bytes_val = @bytes_by_type.get(i).or_panic.1
 
-    while i < @allocations_by_type.size {
-      match @allocations_by_type.get(i) {
-        case Ok((ty, count)) -> {
-          if ty == allocation_type {
-            @allocations_by_type.set(i, (ty, count + 1))
-            found = true
-          }
-        }
-        case Error(_) -> {}
+        @allocations_by_type.set(i, (allocation_type, count + 1))
+        @bytes_by_type.set(i, (allocation_type, bytes_val + bytes))
       }
-
-      i = i + 1
-    }
-
-    if !found { @allocations_by_type.push((allocation_type, 1)) }
-
-    found = false
-    i = 0
-
-    while i < @bytes_by_type.size {
-      match @bytes_by_type.get(i) {
-        case Ok((ty, bytes_val)) -> {
-          if ty == allocation_type {
-            @bytes_by_type.set(i, (ty, bytes_val + bytes))
-            found = true
-          }
-        }
-        case Error(_) -> {}
+      case Error(_) -> {
+        @type_indexes.set(allocation_type.clone, @allocations_by_type.size)
+        @allocations_by_type.push((allocation_type.clone, 1))
+        @bytes_by_type.push((allocation_type, bytes))
       }
-
-      i = i + 1
     }
-
-    if !found { @bytes_by_type.push((allocation_type, bytes)) }
   }
 
   fn pub allocations -> Int {
