@@ -6,6 +6,7 @@
 # These tests verify the system handles edge cases and boundary conditions gracefully.
 
 import helpers (cleanup_test_index, ffi_available, temp_index_path)
+import std.bytes (ByteArray)
 import std.string (StringBuffer)
 import std.test (Tests)
 import tantivy.index_manager (TantivyIndexManager)
@@ -768,6 +769,56 @@ fn pub tests(t: mut Tests) {
     match manager.get_doc('small-buffer-doc') {
       case Ok(_) -> t.true(false)
       case Error(e) -> t.true(e.contains?('json_buffer_size'))
+    }
+
+    let _ = manager.close
+
+    cleanup_test_index(path)
+  })
+
+  # Embedded NUL bytes would truncate values at the C string boundary. The
+  # public API must reject them instead of silently storing a prefix.
+  t.test('Reject embedded NUL bytes in IDs and field values', fn (t) {
+    let path = temp_index_path('edge-nul-bytes')
+    let config = match TantivyConfig.new(path) {
+      case Ok(c) -> c
+      case Error(_) -> {
+        cleanup_test_index(path)
+        return
+      }
+    }
+    let mut manager = TantivyIndexManager.new(config)
+
+    match manager.open {
+      case Ok(_) -> {
+        let mut bytes = ByteArray.filled(with: 0, times: 3)
+
+        let _ = bytes.set(0, 97) # 'a'
+        let _ = bytes.set(2, 98) # 'b'
+
+        let value = bytes.to_string
+
+        match manager.add_doc(value, [('subject', 'Hello')]) {
+          case Ok(_) -> t.true(false)
+          case Error(e) -> t.true(e.contains?('NUL'))
+        }
+
+        match manager.add_doc('nul-value-doc', [('subject', value)]) {
+          case Ok(_) -> t.true(false)
+          case Error(e) -> t.true(e.contains?('NUL'))
+        }
+
+        match manager.add_doc('nul-field-doc', [(value, 'Hello')]) {
+          case Ok(_) -> t.true(false)
+          case Error(e) -> t.true(e.contains?('NUL'))
+        }
+      }
+      case Error(_) -> {
+        let _ = manager.close
+
+        cleanup_test_index(path)
+        t.true(false)
+      }
     }
 
     let _ = manager.close

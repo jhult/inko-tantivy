@@ -3494,6 +3494,34 @@ mod tests {
     }
 
     #[test]
+    fn test_index_open_rejects_invalid_config_before_touching_disk() {
+        let dir =
+            std::env::temp_dir().join(format!("tantivy-c-invalid-config-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let path = CString::new(dir.to_str().unwrap()).unwrap();
+        let config = TantivyConfig {
+            index_path: path.as_ptr(),
+            reader_memory_budget_bytes: 50_000_000,
+            writer_memory_budget_bytes: 1_000,
+            num_threads: 4,
+            schema_json: std::ptr::null(),
+        };
+
+        let mut err: *mut c_char = std::ptr::null_mut();
+        let handle = unsafe { tantivy_index_open(&config, &mut err) };
+
+        assert!(handle.is_null());
+        assert!(!err.is_null());
+
+        let message = unsafe { CStr::from_ptr(err) }.to_str().unwrap().to_string();
+        unsafe { tantivy_error_free(err) };
+
+        assert!(message.contains("writer_memory_budget_bytes"), "unexpected error: {message}");
+        assert!(!dir.exists(), "validation must run before the directory is created");
+    }
+
+    #[test]
     fn test_validate_doc_id() {
         assert!(validate_doc_id("doc-1").is_ok());
         assert!(validate_doc_id("").is_err());
