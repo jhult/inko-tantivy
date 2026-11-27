@@ -585,6 +585,31 @@ pub(crate) fn create_error_string(msg: &str) -> *mut c_char {
     }
 }
 
+// Helper: Parse a user query and surface any parse errors to the caller.
+//
+// Tantivy's lenient parser returns a best-effort query plus a list of errors
+// (unknown fields, malformed syntax, range queries without a field, ...).
+// Treating those errors as "no matches" makes typos indistinguishable from an
+// empty index, so every query entry point rejects queries with parse errors.
+// The error message intentionally omits the query text to avoid echoing user
+// data into logs.
+fn parse_query_or_error(
+    query_parser: &QueryParser,
+    query_str: &str,
+) -> Result<Box<dyn tantivy::query::Query>, String> {
+    let (parsed_query, errors) = query_parser.parse_query_lenient(query_str);
+
+    if errors.is_empty() {
+        return Ok(parsed_query);
+    }
+
+    let mut message = format!("Invalid query: {}", errors[0]);
+    if errors.len() > 1 {
+        message.push_str(&format!(" ({} more parse errors)", errors.len() - 1));
+    }
+    Err(message)
+}
+
 // Helper: Safely transfer ownership of a Vec to C as a boxed slice.
 //
 // A boxed slice carries exactly the length that the caller receives, so it can
@@ -1518,16 +1543,13 @@ pub unsafe extern "C" fn tantivy_index_search(
     }
 
     // Use cached QueryParser to avoid recreation on every search
-    let query_parser = &wrapper.query_parser;
-
-    // Use lenient parsing to support field-specific searches on non-default fields
-    // (e.g., from:email@example.com, to:recipient@example.com)
-    let (parsed_query, errors) = query_parser.parse_query_lenient(&query_str);
-
-    // Log parse errors for debugging but continue with the partial query
-    if !errors.is_empty() && error_logging_enabled() {
-        eprintln!("Query parse warnings for '{}': {:?}", query_str, errors);
-    }
+    let parsed_query = match parse_query_or_error(&wrapper.query_parser, &query_str) {
+        Ok(query) => query,
+        Err(e) => {
+            *error_out = create_error_string(&e);
+            return -1;
+        }
+    };
 
     // Execute search
     // Collect enough documents to handle offset + limit for pagination
@@ -1661,12 +1683,15 @@ pub unsafe extern "C" fn tantivy_index_count(
         return -1;
     }
 
-    // Use the cached QueryParser and lenient parsing to match search behavior.
-    let (parsed_query, errors) = wrapper.query_parser.parse_query_lenient(&query_str);
-
-    if !errors.is_empty() && error_logging_enabled() {
-        eprintln!("Query parse warnings for '{}': {:?}", query_str, errors);
-    }
+    // Match search behavior: parse errors are reported instead of being
+    // silently converted into an empty result set.
+    let parsed_query = match parse_query_or_error(&wrapper.query_parser, &query_str) {
+        Ok(query) => query,
+        Err(e) => {
+            *error_out = create_error_string(&e);
+            return -1;
+        }
+    };
 
     let searcher = wrapper.reader.searcher();
 
@@ -2153,8 +2178,13 @@ pub unsafe extern "C" fn tantivy_aggregate_terms(
     }
 
     // Use cached QueryParser to avoid recreation on every aggregation
-    let query_parser = &wrapper.query_parser;
-    let (parsed_query, _errors) = query_parser.parse_query_lenient(&query_str);
+    let parsed_query = match parse_query_or_error(&wrapper.query_parser, &query_str) {
+        Ok(query) => query,
+        Err(e) => {
+            *error_out = create_error_string(&e);
+            return -1;
+        }
+    };
 
     let searcher = wrapper.reader.searcher();
 
@@ -2786,6 +2816,26 @@ mod tests {
         let top = aggregate_terms_scan(&searcher, &tantivy::query::AllQuery, field, 1).unwrap();
 
         assert_eq!(top, vec![("red".to_string(), 15)]);
+    }
+
+    #[test]
+    fn test_parse_query_or_error_reports_invalid_queries() {
+        let schema = email_schema();
+        let index = Index::create_in_ram(schema.clone());
+        let default_fields = vec![schema.get_field(DEFAULT_SEARCH_FIELD_SUBJECT).unwrap()];
+        let query_parser = QueryParser::for_index(&index, default_fields);
+
+        // Valid queries, including field-specific searches on non-default fields.
+        assert!(parse_query_or_error(&query_parser, "hello").is_ok());
+        assert!(parse_query_or_error(&query_parser, "subject:hello").is_ok());
+        assert!(parse_query_or_error(&query_parser, "from:alice@example.com").is_ok());
+
+        // Unknown fields and malformed syntax must not look like "no matches".
+        let unknown = parse_query_or_error(&query_parser, "nosuch:hello").unwrap_err();
+        assert!(unknown.contains("Field does not exist"));
+
+        assert!(parse_query_or_error(&query_parser, "subject:[").is_err());
+        assert!(parse_query_or_error(&query_parser, "(((").is_err());
     }
 
     #[test]

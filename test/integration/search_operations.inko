@@ -257,6 +257,87 @@ fn pub tests(t: mut Tests) {
     cleanup_test_index(path)
   })
 
+  # Invalid queries must surface an error instead of silently returning zero
+  # results, otherwise a typo is indistinguishable from "no matches".
+  t.test('Search and count reject invalid queries', fn (t) {
+    let path = temp_index_path('search-invalid-query')
+    let config = match TantivyConfig.new(path) {
+      case Ok(c) -> c
+      case Error(_) -> {
+        cleanup_test_index(path)
+        return
+      }
+    }
+    let manager = TantivyIndexManager.new(config)
+
+    match manager.open {
+      case Ok(_) -> {}
+      case Error(_) -> {
+        t.true(false)
+
+        let _ = manager.close
+
+        cleanup_test_index(path)
+        return
+      }
+    }
+
+    match
+      manager.add_doc(
+        'invalid-query-1',
+        [('subject', 'Hello'), ('body', 'World')],
+      )
+    {
+      case Ok(_) -> {}
+      case Error(_) -> {
+        t.true(false)
+
+        let _ = manager.close
+
+        cleanup_test_index(path)
+        return
+      }
+    }
+
+    match manager.commit {
+      case Ok(_) -> {}
+      case Error(_) -> {
+        t.true(false)
+
+        let _ = manager.close
+
+        cleanup_test_index(path)
+        return
+      }
+    }
+
+    # Unknown field
+    match manager.search('nosuch:hello', limit: 10, offset: 0) {
+      case Ok(_) -> t.true(false)
+      case Error(_) -> t.true(true)
+    }
+
+    match manager.count('nosuch:hello') {
+      case Ok(_) -> t.true(false)
+      case Error(_) -> t.true(true)
+    }
+
+    # Malformed syntax
+    match manager.search('subject:[', limit: 10, offset: 0) {
+      case Ok(_) -> t.true(false)
+      case Error(_) -> t.true(true)
+    }
+
+    match manager.count('subject:[') {
+      case Ok(_) -> t.true(false)
+      case Error(_) -> t.true(true)
+    }
+
+    let _ = manager.close
+
+    cleanup_test_index(path)
+  })
+
   # Test special characters in queries
   t.test('Search with special characters', fn (t) {
     let path = temp_index_path('search-004')
