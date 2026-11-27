@@ -87,23 +87,35 @@ const _: () = {
 #[repr(C)]
 pub struct TantivyResult {
     pub doc_id: *mut core::ffi::c_char,
+    // Byte length of `doc_id` (excluding the NUL terminator), placed next to the
+    // pointer so the Inko side can copy without scanning for NUL.
+    pub doc_id_len: usize,
     pub score: f32,
     pub highlight: *mut core::ffi::c_char,
+    pub highlight_len: usize,
 }
 
 const _: () = {
-    assert!(std::mem::size_of::<TantivyResult>() == 24, "TantivyResult size mismatch");
+    assert!(std::mem::size_of::<TantivyResult>() == 40, "TantivyResult size mismatch");
     assert!(
         std::mem::offset_of!(TantivyResult, doc_id) == 0,
         "TantivyResult doc_id offset mismatch"
     );
     assert!(
-        std::mem::offset_of!(TantivyResult, score) == 8,
+        std::mem::offset_of!(TantivyResult, doc_id_len) == 8,
+        "TantivyResult doc_id_len offset mismatch"
+    );
+    assert!(
+        std::mem::offset_of!(TantivyResult, score) == 16,
         "TantivyResult score offset mismatch"
     );
     assert!(
-        std::mem::offset_of!(TantivyResult, highlight) == 16,
+        std::mem::offset_of!(TantivyResult, highlight) == 24,
         "TantivyResult highlight offset mismatch"
+    );
+    assert!(
+        std::mem::offset_of!(TantivyResult, highlight_len) == 32,
+        "TantivyResult highlight_len offset mismatch"
     );
 };
 
@@ -111,12 +123,14 @@ const _: () = {
 #[repr(C)]
 pub struct TantivyAggregationResult {
     pub key: *mut core::ffi::c_char,
+    // Byte length of `key` (excluding the NUL terminator).
+    pub key_len: usize,
     pub count: u64,
 }
 
 const _: () = {
     assert!(
-        std::mem::size_of::<TantivyAggregationResult>() == 16,
+        std::mem::size_of::<TantivyAggregationResult>() == 24,
         "TantivyAggregationResult size mismatch"
     );
     assert!(
@@ -124,7 +138,11 @@ const _: () = {
         "TantivyAggregationResult key offset mismatch"
     );
     assert!(
-        std::mem::offset_of!(TantivyAggregationResult, count) == 8,
+        std::mem::offset_of!(TantivyAggregationResult, key_len) == 8,
+        "TantivyAggregationResult key_len offset mismatch"
+    );
+    assert!(
+        std::mem::offset_of!(TantivyAggregationResult, count) == 16,
         "TantivyAggregationResult count offset mismatch"
     );
 };
@@ -133,12 +151,14 @@ const _: () = {
 #[repr(C)]
 pub struct TantivySuggestion {
     pub text: *mut core::ffi::c_char,
+    // Byte length of `text` (excluding the NUL terminator).
+    pub text_len: usize,
     pub score: f32,
 }
 
 const _: () = {
     assert!(
-        std::mem::size_of::<TantivySuggestion>() == 16,
+        std::mem::size_of::<TantivySuggestion>() == 24,
         "TantivySuggestion size mismatch"
     );
     assert!(
@@ -146,7 +166,11 @@ const _: () = {
         "TantivySuggestion text offset mismatch"
     );
     assert!(
-        std::mem::offset_of!(TantivySuggestion, score) == 8,
+        std::mem::offset_of!(TantivySuggestion, text_len) == 8,
+        "TantivySuggestion text_len offset mismatch"
+    );
+    assert!(
+        std::mem::offset_of!(TantivySuggestion, score) == 16,
         "TantivySuggestion score offset mismatch"
     );
 };

@@ -43,28 +43,36 @@ let pub CONFIG_OFFSET_WRITER_MEMORY = 16
 let pub CONFIG_OFFSET_THREADS = 24
 let pub CONFIG_OFFSET_SCHEMA_JSON = 32
 
-# Result struct (24 bytes total):
+# Result struct (40 bytes total):
 # - doc_id pointer (8 bytes)
+# - doc_id_len pointer (8 bytes)
 # - score pointer (8 bytes)
 # - highlight pointer (8 bytes)
-let pub RESULT_SIZE = 24
+# - highlight_len pointer (8 bytes)
+let pub RESULT_SIZE = 40
 let pub RESULT_OFFSET_DOC_ID = 0
-let pub RESULT_OFFSET_SCORE = 8
-let pub RESULT_OFFSET_HIGHLIGHT = 16
+let pub RESULT_OFFSET_DOC_ID_LEN = 8
+let pub RESULT_OFFSET_SCORE = 16
+let pub RESULT_OFFSET_HIGHLIGHT = 24
+let pub RESULT_OFFSET_HIGHLIGHT_LEN = 32
 
-# AggregationResult struct (16 bytes total):
+# AggregationResult struct (24 bytes total):
 # - key pointer (8 bytes)
+# - key_len pointer (8 bytes)
 # - count pointer (8 bytes)
-let pub AGGREGATION_SIZE = 16
+let pub AGGREGATION_SIZE = 24
 let pub AGGREGATION_OFFSET_KEY = 0
-let pub AGGREGATION_OFFSET_COUNT = 8
+let pub AGGREGATION_OFFSET_KEY_LEN = 8
+let pub AGGREGATION_OFFSET_COUNT = 16
 
-# Suggestion struct (16 bytes total):
+# Suggestion struct (24 bytes total):
 # - text pointer (8 bytes)
+# - text_len pointer (8 bytes)
 # - score pointer (8 bytes)
-let pub SUGGESTION_SIZE = 16
+let pub SUGGESTION_SIZE = 24
 let pub SUGGESTION_OFFSET_TEXT = 0
-let pub SUGGESTION_OFFSET_SCORE = 8
+let pub SUGGESTION_OFFSET_TEXT_LEN = 8
+let pub SUGGESTION_OFFSET_SCORE = 16
 
 # Field struct (16 bytes total):
 # - key pointer (8 bytes)
@@ -185,6 +193,7 @@ fn pub extern tantivy_error_free(error: Pointer[Uint8])
 fn pub extern tantivy_index_get_doc(
   index: Pointer[Uint8],
   doc_id: Pointer[Uint8],
+  json_len_out: Pointer[Uint64],
   error_out: Pointer[Uint8],
 ) -> Pointer[Uint8]
 
@@ -194,6 +203,7 @@ fn pub extern tantivy_index_get_docs(
   index: Pointer[Uint8],
   doc_ids: Pointer[Uint8],
   num_ids: Int64,
+  doc_lengths_out: Pointer[Uint64],
   num_results_out: Pointer[Uint64],
   error_out: Pointer[Uint8],
 ) -> Pointer[Uint8]

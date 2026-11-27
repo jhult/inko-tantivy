@@ -62,17 +62,32 @@ fn generate_ffi_constants(output_path: &PathBuf) {
         "# Default buffer size for reading JSON from Tantivy"
     )
     .unwrap();
+    writeln!(output, "#").unwrap();
     writeln!(
         output,
-        "# Increased to 1MB to handle large documents with many fields"
+        "# This is an upper bound for scanning a document's JSON, not a preallocated"
     )
     .unwrap();
     writeln!(
         output,
-        "# If documents exceed this size, an error will be returned"
+        "# buffer. The default covers documents with several multi-megabyte fields;"
     )
     .unwrap();
-    writeln!(output, "let pub DEFAULT_JSON_BUFFER_SIZE = 1_048_576 # 1MB").unwrap();
+    writeln!(
+        output,
+        "# documents accepted by add_doc can still be larger, so callers that index"
+    )
+    .unwrap();
+    writeln!(
+        output,
+        "# very large documents should raise it with with_json_buffer_size."
+    )
+    .unwrap();
+    writeln!(
+        output,
+        "let pub DEFAULT_JSON_BUFFER_SIZE = 67_108_864 # 64MB"
+    )
+    .unwrap();
     writeln!(output).unwrap();
 
     writeln!(
@@ -147,8 +162,10 @@ fn generate_ffi_constants(output_path: &PathBuf) {
         size_of::<TantivyResult>(),
         &[
             ("doc_id", offset_of!(TantivyResult, doc_id)),
+            ("doc_id_len", offset_of!(TantivyResult, doc_id_len)),
             ("score", offset_of!(TantivyResult, score)),
             ("highlight", offset_of!(TantivyResult, highlight)),
+            ("highlight_len", offset_of!(TantivyResult, highlight_len)),
         ],
     );
 
@@ -158,6 +175,7 @@ fn generate_ffi_constants(output_path: &PathBuf) {
         size_of::<TantivyAggregationResult>(),
         &[
             ("key", offset_of!(TantivyAggregationResult, key)),
+            ("key_len", offset_of!(TantivyAggregationResult, key_len)),
             ("count", offset_of!(TantivyAggregationResult, count)),
         ],
     );
@@ -168,6 +186,7 @@ fn generate_ffi_constants(output_path: &PathBuf) {
         size_of::<TantivySuggestion>(),
         &[
             ("text", offset_of!(TantivySuggestion, text)),
+            ("text_len", offset_of!(TantivySuggestion, text_len)),
             ("score", offset_of!(TantivySuggestion, score)),
         ],
     );
@@ -301,6 +320,41 @@ fn generate_ffi_constants(output_path: &PathBuf) {
 
     generate_ffi_function(
         &mut output,
+        "tantivy_index_search_prefix",
+        &[
+            ("index", "Pointer[Uint8]"),
+            ("field", "Pointer[Uint8]"),
+            ("prefix", "Pointer[Uint8]"),
+            ("limit", "Int64"),
+            ("offset", "Int64"),
+            ("results_out", "Pointer[Uint8]"),
+            ("num_results_out", "Pointer[Uint64]"),
+            ("error_out", "Pointer[Uint8]"),
+        ],
+        "Int32",
+        "",
+    );
+
+    generate_ffi_function(
+        &mut output,
+        "tantivy_index_search_fuzzy",
+        &[
+            ("index", "Pointer[Uint8]"),
+            ("field", "Pointer[Uint8]"),
+            ("term", "Pointer[Uint8]"),
+            ("distance", "Int32"),
+            ("limit", "Int64"),
+            ("offset", "Int64"),
+            ("results_out", "Pointer[Uint8]"),
+            ("num_results_out", "Pointer[Uint64]"),
+            ("error_out", "Pointer[Uint8]"),
+        ],
+        "Int32",
+        "",
+    );
+
+    generate_ffi_function(
+        &mut output,
         "tantivy_index_count",
         &[
             ("index", "Pointer[Uint8]"),
@@ -350,6 +404,7 @@ fn generate_ffi_constants(output_path: &PathBuf) {
         &[
             ("index", "Pointer[Uint8]"),
             ("doc_id", "Pointer[Uint8]"),
+            ("json_len_out", "Pointer[Uint64]"),
             ("error_out", "Pointer[Uint8]"),
         ],
         "Pointer[Uint8]",
@@ -371,6 +426,7 @@ fn generate_ffi_constants(output_path: &PathBuf) {
             ("index", "Pointer[Uint8]"),
             ("doc_ids", "Pointer[Uint8]"),
             ("num_ids", "Int64"),
+            ("doc_lengths_out", "Pointer[Uint64]"),
             ("num_results_out", "Pointer[Uint64]"),
             ("error_out", "Pointer[Uint8]"),
         ],

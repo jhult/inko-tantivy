@@ -2079,6 +2079,8 @@ unsafe fn tantivy_index_search_inner(
                 doc_id: string_to_c_string(&doc_id),
                 score: *score,
                 highlight: std::ptr::null_mut(),
+                doc_id_len: doc_id.len(),
+                highlight_len: 0,
             });
         }
     }
@@ -2185,6 +2187,8 @@ unsafe fn execute_query_search(
                 doc_id: string_to_c_string(&doc_id),
                 score: *score,
                 highlight: std::ptr::null_mut(),
+                doc_id_len: doc_id.len(),
+                highlight_len: 0,
             });
         }
     }
@@ -2535,6 +2539,7 @@ unsafe fn tantivy_index_count_inner(
 // - Returns: *mut c_char JSON string (owned by caller, must free with tantivy_string_free)
 // - Borrows: *mut TantivyIndexWrapper (not freed by this function)
 // - Borrows: doc_id string (not freed by this function)
+// - Writes: *json_len_out byte length of the returned JSON (0 when not found)
 // - Allocates: error_out on error (owned by caller, must free with tantivy_error_free)
 //
 // # Return Value
@@ -2547,22 +2552,31 @@ unsafe fn tantivy_index_count_inner(
 pub unsafe extern "C" fn tantivy_index_get_doc(
     index: *mut TantivyIndexWrapper,
     doc_id: *const c_char,
+    json_len_out: *mut size_t,
     error_out: *mut *mut c_char,
 ) -> *mut c_char {
     catch_ffi_panic(error_out, std::ptr::null_mut(), || unsafe {
-        tantivy_index_get_doc_inner(index, doc_id, error_out)
+        tantivy_index_get_doc_inner(index, doc_id, json_len_out, error_out)
     })
 }
 
 unsafe fn tantivy_index_get_doc_inner(
     index: *mut TantivyIndexWrapper,
     doc_id: *const c_char,
+    json_len_out: *mut size_t,
     error_out: *mut *mut c_char,
 ) -> *mut c_char {
     if error_out.is_null() {
         eprintln!("[TANTIVY_FFI] error_out is NULL in tantivy_index_get_doc");
         return std::ptr::null_mut();
     }
+
+    if json_len_out.is_null() {
+        *error_out = create_error_string("json_len_out is null");
+        return std::ptr::null_mut();
+    }
+
+    *json_len_out = 0;
 
     if index.is_null() {
         *error_out = create_error_string("Index is null");
@@ -2618,7 +2632,13 @@ unsafe fn tantivy_index_get_doc_inner(
                 }
             };
 
-            return string_to_c_string(&json_str);
+            let ptr = string_to_c_string(&json_str);
+
+            if !ptr.is_null() {
+                *json_len_out = json_str.len();
+            }
+
+            return ptr;
         }
     }
 
@@ -2817,16 +2837,28 @@ unsafe fn tantivy_string_free_inner(s: *mut c_char) {
 
 // Get multiple documents by their IDs
 // Missing documents are represented as empty strings in the array
+//
+// `doc_lengths_out` must point to storage for `num_ids` `size_t` values; the
+// byte length of each returned JSON string is written there (0 for a missing
+// document).
 #[no_mangle]
 pub unsafe extern "C" fn tantivy_index_get_docs(
     index: *mut TantivyIndexWrapper,
     doc_ids: *const *const c_char,
     num_ids: size_t,
+    doc_lengths_out: *mut size_t,
     num_results_out: *mut size_t,
     error_out: *mut *mut c_char,
 ) -> *mut *mut c_char {
     catch_ffi_panic(error_out, std::ptr::null_mut(), || unsafe {
-        tantivy_index_get_docs_inner(index, doc_ids, num_ids, num_results_out, error_out)
+        tantivy_index_get_docs_inner(
+            index,
+            doc_ids,
+            num_ids,
+            doc_lengths_out,
+            num_results_out,
+            error_out,
+        )
     })
 }
 
@@ -2834,6 +2866,7 @@ unsafe fn tantivy_index_get_docs_inner(
     index: *mut TantivyIndexWrapper,
     doc_ids: *const *const c_char,
     num_ids: size_t,
+    doc_lengths_out: *mut size_t,
     num_results_out: *mut size_t,
     error_out: *mut *mut c_char,
 ) -> *mut *mut c_char {
@@ -2844,6 +2877,11 @@ unsafe fn tantivy_index_get_docs_inner(
 
     if num_results_out.is_null() {
         *error_out = create_error_string("num_results_out is null");
+        return std::ptr::null_mut();
+    }
+
+    if doc_lengths_out.is_null() {
+        *error_out = create_error_string("doc_lengths_out is null");
         return std::ptr::null_mut();
     }
 
@@ -2937,14 +2975,27 @@ unsafe fn tantivy_index_get_docs_inner(
     }
 
     // Produce one C string per requested ID so duplicate IDs do not share
-    // ownership and can be freed independently.
-    let results: Vec<*mut c_char> = parsed_ids
-        .into_iter()
-        .map(|id| match id.and_then(|id| documents.get(&id)) {
-            Some(json) => string_to_c_string(json),
-            None => std::ptr::null_mut(),
-        })
-        .collect();
+    // ownership and can be freed independently. The matching byte length is
+    // written to `doc_lengths_out`, which the caller allocated with room for
+    // `num_ids` entries.
+    let lengths = slice::from_raw_parts_mut(doc_lengths_out, num_ids);
+    let mut results: Vec<*mut c_char> = Vec::with_capacity(num_ids);
+
+    for (index, id) in parsed_ids.into_iter().enumerate() {
+        let json = id.and_then(|id| documents.get(&id));
+
+        let (ptr, len) = match json {
+            Some(json) => {
+                let ptr = string_to_c_string(json);
+                let len = if ptr.is_null() { 0 } else { json.len() };
+                (ptr, len)
+            }
+            None => (std::ptr::null_mut(), 0),
+        };
+
+        lengths[index] = len;
+        results.push(ptr);
+    }
 
     // Transfer ownership to C as a boxed slice
     // The caller MUST call tantivy_docs_array_free() to avoid memory leaks
@@ -3123,7 +3174,11 @@ unsafe fn tantivy_aggregate_terms_inner(
 
     let results: Vec<TantivyAggregationResult> = mut_results
         .into_iter()
-        .map(|(key, count)| TantivyAggregationResult { key: string_to_c_string(&key), count })
+        .map(|(key, count)| TantivyAggregationResult {
+            key: string_to_c_string(&key),
+            count,
+            key_len: key.len(),
+        })
         .collect();
 
     // Transfer ownership to C as a boxed slice
@@ -3173,7 +3228,11 @@ fn convert_suggestions_to_results(
 
     sorted_suggestions
         .into_iter()
-        .map(|(text, score)| TantivySuggestion { text: string_to_c_string(&text), score })
+        .map(|(text, score)| TantivySuggestion {
+            text: string_to_c_string(&text),
+            score,
+            text_len: text.len(),
+        })
         .collect()
 }
 
@@ -3591,18 +3650,22 @@ mod tests {
         println!("  offset(doc_id): {}", offset_of!(TantivyResult, doc_id));
         println!("  offset(score): {}", offset_of!(TantivyResult, score));
         println!("  offset(highlight): {}", offset_of!(TantivyResult, highlight));
+        println!("  offset(doc_id_len): {}", offset_of!(TantivyResult, doc_id_len));
+        println!("  offset(highlight_len): {}", offset_of!(TantivyResult, highlight_len));
         println!();
 
         println!("TantivyAggregationResult:");
         println!("  size: {}", mem::size_of::<TantivyAggregationResult>());
         println!("  offset(key): {}", offset_of!(TantivyAggregationResult, key));
         println!("  offset(count): {}", offset_of!(TantivyAggregationResult, count));
+        println!("  offset(key_len): {}", offset_of!(TantivyAggregationResult, key_len));
         println!();
 
         println!("TantivySuggestion:");
         println!("  size: {}", mem::size_of::<TantivySuggestion>());
         println!("  offset(text): {}", offset_of!(TantivySuggestion, text));
         println!("  offset(score): {}", offset_of!(TantivySuggestion, score));
+        println!("  offset(text_len): {}", offset_of!(TantivySuggestion, text_len));
         println!();
 
         println!("DocField:");
@@ -4078,6 +4141,79 @@ mod tests {
 
         assert!(parse_query_or_error(&query_parser, "subject:[").is_err());
         assert!(parse_query_or_error(&query_parser, "(((").is_err());
+    }
+
+    #[test]
+    fn test_search_and_get_doc_report_string_lengths() {
+        let schema = email_schema();
+        let index = Index::create_in_ram(schema.clone());
+        let mut writer = index.writer(50_000_000).unwrap();
+
+        let id_field = schema.get_field("id").unwrap();
+        let subject_field = schema.get_field("subject").unwrap();
+
+        let mut doc = tantivy::doc!();
+        doc.add_text(id_field, "doc-len");
+        doc.add_text(subject_field, "hello");
+        writer.add_document(doc).unwrap();
+        writer.commit().unwrap();
+
+        let reader = index.reader().unwrap();
+        let query_parser = QueryParser::for_index(&index, vec![subject_field]);
+        let mut wrapper = TantivyIndexWrapper {
+            index,
+            reader,
+            writer,
+            schema,
+            default_search_fields: vec![subject_field],
+            query_parser,
+            pending_changes: false,
+        };
+
+        // Search results must report the exact byte length of the doc ID.
+        let mut results: *mut TantivyResult = std::ptr::null_mut();
+        let mut num_results: size_t = 0;
+        let mut err: *mut c_char = std::ptr::null_mut();
+        let query = CString::new("hello").unwrap();
+
+        let rc = unsafe {
+            tantivy_index_search(
+                &mut wrapper,
+                query.as_ptr(),
+                10,
+                0,
+                &mut results,
+                &mut num_results,
+                &mut err,
+            )
+        };
+
+        assert_eq!(rc, 0);
+        assert!(err.is_null());
+        assert_eq!(num_results, 1);
+
+        let result = unsafe { &*results };
+        assert_eq!(result.doc_id_len, "doc-len".len());
+        assert_eq!(unsafe { CStr::from_ptr(result.doc_id) }.to_str().unwrap(), "doc-len");
+        unsafe { tantivy_result_free(results, num_results) };
+
+        // get_doc must report the JSON length alongside the pointer.
+        let doc_id = CString::new("doc-len").unwrap();
+        let mut json_len: size_t = 0;
+        let mut err: *mut c_char = std::ptr::null_mut();
+
+        let json_ptr = unsafe {
+            tantivy_index_get_doc(&mut wrapper, doc_id.as_ptr(), &mut json_len, &mut err)
+        };
+
+        assert!(!json_ptr.is_null());
+        assert!(err.is_null());
+
+        let json = unsafe { CStr::from_ptr(json_ptr) }.to_str().unwrap();
+        assert_eq!(json_len, json.len());
+        assert!(json.contains("\"id\":\"doc-len\""));
+
+        unsafe { tantivy_string_free(json_ptr) };
     }
 
     #[test]

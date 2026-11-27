@@ -3,7 +3,9 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import std.test (Tests)
-import tantivy.marshal (c_pointer_to_string_checked)
+import tantivy.marshal (
+  c_pointer_to_string_checked, c_pointer_to_string_with_len,
+)
 
 fn pub tests(t: mut Tests) {
   t.test(
@@ -228,6 +230,72 @@ fn pub tests(t: mut Tests) {
 
       # Should read 1 byte (A) and be truncated (max_len=1 can't verify null terminator)
       t.equal(result, 'A')
+      t.true(truncated)
+    },
+  )
+
+  t.test(
+    'c_pointer_to_string_with_len: copies exact length without a terminator',
+    fn (t) {
+      let buffer = ByteArray.filled(with: 0, times: 10)
+      let ptr = buffer.pointer
+
+      let _ = buffer.set(0, 104) # 'h'
+      let _ = buffer.set(1, 101) # 'e'
+      let _ = buffer.set(2, 108) # 'l'
+      let _ = buffer.set(3, 108) # 'l'
+      let _ = buffer.set(4, 111) # 'o'
+
+      let (result, truncated) = c_pointer_to_string_with_len(ptr, 5, 10)
+
+      t.equal(result, 'hello')
+      t.false(truncated)
+    },
+  )
+
+  t.test(
+    'c_pointer_to_string_with_len: zero length returns empty string',
+    fn (t) {
+      let buffer = ByteArray.filled(with: 0, times: 5)
+
+      let (result, truncated) = c_pointer_to_string_with_len(
+        buffer.pointer,
+        0,
+        10,
+      )
+
+      t.equal(result, '')
+      t.false(truncated)
+    },
+  )
+
+  t.test(
+    'c_pointer_to_string_with_len: null pointer returns empty string',
+    fn (t) {
+      let null_ptr: Pointer[Uint8] = (0 as Int) as Pointer[Uint8]
+
+      let (result, truncated) = c_pointer_to_string_with_len(null_ptr, 5, 10)
+
+      t.equal(result, '')
+      t.false(truncated)
+    },
+  )
+
+  t.test(
+    'c_pointer_to_string_with_len: reports truncation beyond max_len',
+    fn (t) {
+      let buffer = ByteArray.filled(with: 0, times: 10)
+      let ptr = buffer.pointer
+
+      let _ = buffer.set(0, 104) # 'h'
+      let _ = buffer.set(1, 101) # 'e'
+      let _ = buffer.set(2, 108) # 'l'
+      let _ = buffer.set(3, 108) # 'l'
+      let _ = buffer.set(4, 111) # 'o'
+
+      let (result, truncated) = c_pointer_to_string_with_len(ptr, 5, 3)
+
+      t.equal(result, 'hel')
       t.true(truncated)
     },
   )

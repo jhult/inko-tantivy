@@ -11,7 +11,8 @@ import pointer_helpers (pointer_offset, pointer_to_int, read_usize, write_usize)
 import std.bytes (ByteArray)
 import std.string (StringBuffer)
 import tantivy.ffi (
-  FIELD_OFFSET_VALUE, FIELD_SIZE, TANTIVY_ERROR_BUFFER_SIZE, tantivy_error_free,
+  FIELD_OFFSET_VALUE, FIELD_SIZE, PTR_SIZE, TANTIVY_ERROR_BUFFER_SIZE,
+  tantivy_error_free,
 )
 
 # FFI Context manages lifetime of strings for FFI operations
@@ -175,20 +176,66 @@ fn pub c_pointer_to_string_checked(
   # Check if we hit the limit without finding null terminator
   let truncated = counting and (length >= max_len)
 
-  # Second pass: allocate only the exact size needed
-  let bytes = ByteArray.filled(with: 0, times: length)
-  let mut i = 0
+  # Copy the exact number of bytes in one bulk operation instead of one
+  # interpreted dereference per byte.
+  (ByteArray.from_pointer(ptr, length).to_string, truncated)
+}
 
-  while i < length {
-    let byte_ptr = ((ptr as Int) + i) as Pointer[Uint8]
-    let byte = byte_ptr.0
-    let _ = bytes.set(i, byte as Int)
+# Helper: Read a string field whose byte length is known.
+#
+# Use this for structs that store a `(pointer, length)` pair: it avoids the
+# two-pass NUL scan and copies the payload in one bulk operation. The length is
+# expected at `offset + PTR_SIZE`.
+#
+# Returns `(string, was_truncated)`. Truncation only happens when the reported
+# length exceeds `max_len`.
+fn pub read_string_field_with_len(
+  base_ptr: Pointer[Uint8],
+  offset: Int,
+  max_len: Int,
+) -> (String, Bool) {
+  let ptr_addr = read_usize(pointer_offset(base_ptr, offset))
 
-    i = i + 1
-  }
+  if ptr_addr == 0 { return ('', false) }
 
-  # Convert bytes to string (only actual bytes, not full buffer)
-  (bytes.to_string, truncated)
+  let length = read_usize(pointer_offset(base_ptr, offset + PTR_SIZE))
+
+  c_pointer_to_string_with_len(ptr_addr as Pointer[Uint8], length, max_len)
+}
+
+# Helper: Read an optional string field whose byte length is known.
+#
+# Returns `Option.None` when the pointer is null or the value is empty, matching
+# `read_optional_string_field`.
+fn pub read_optional_string_field_with_len(
+  base_ptr: Pointer[Uint8],
+  offset: Int,
+  max_len: Int,
+) -> Option[String] {
+  let (str, _truncated) = read_string_field_with_len(base_ptr, offset, max_len)
+
+  if str.size > 0 { Option.Some(str) } else { Option.None }
+}
+
+# Helper: Convert a C pointer with a known byte length into a String.
+#
+# The buffer is validated by Rust, so the length is trusted; `max_len` is only
+# used to preserve the caller's configured truncation limit. Copying happens via
+# `ByteArray.from_pointer`, which is a single bulk copy instead of one
+# interpreted dereference per byte.
+fn pub c_pointer_to_string_with_len(
+  ptr: Pointer[Uint8],
+  length: Int,
+  max_len: Int,
+) -> (String, Bool) {
+  if (ptr as Int) == 0 { return ('', false) }
+
+  if length < 0 { return ('', true) }
+
+  let truncated = length > max_len
+  let size = if truncated { max_len } else { length }
+
+  (ByteArray.from_pointer(ptr, size).to_string, truncated)
 }
 
 # Helper: Allocate error output storage and return storage and pointer

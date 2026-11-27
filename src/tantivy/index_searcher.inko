@@ -26,9 +26,9 @@ import tantivy.ffi (
   tantivy_result_free, tantivy_string_free, tantivy_suggestions_free,
 )
 import tantivy.marshal (
-  allocate_and_init_error, c_array_element_ptr, c_pointer_to_string_checked,
-  check_ffi_error, read_optional_string_field, read_string_field,
-  string_array_to_c_pointers, string_to_c_buffer,
+  allocate_and_init_error, c_array_element_ptr, c_pointer_to_string_with_len,
+  check_ffi_error, read_optional_string_field_with_len,
+  read_string_field_with_len, string_array_to_c_pointers, string_to_c_buffer,
 )
 import tantivy.types (
   TantivyAggregationResult, TantivyResult, TantivySuggestion,
@@ -53,7 +53,7 @@ fn parse_suggestions(
     while j < num_results {
       let base_ptr = c_array_element_ptr(results_ptr, j, SUGGESTION_SIZE)
 
-      let text = read_string_field(
+      let (text, _truncated) = read_string_field_with_len(
         base_ptr,
         SUGGESTION_OFFSET_TEXT,
         string_buffer_size,
@@ -93,7 +93,7 @@ fn parse_results(
     while i < num_results {
       let base_ptr = c_array_element_ptr(results_ptr, i, RESULT_SIZE)
 
-      let doc_id = read_string_field(
+      let (doc_id, _truncated) = read_string_field_with_len(
         base_ptr,
         RESULT_OFFSET_DOC_ID,
         string_buffer_size,
@@ -101,7 +101,7 @@ fn parse_results(
       let score_ptr = pointer_offset(base_ptr, RESULT_OFFSET_SCORE)
         as Pointer[Float32]
       let score = score_ptr.0 as Float
-      let highlight = read_optional_string_field(
+      let highlight = read_optional_string_field_with_len(
         base_ptr,
         RESULT_OFFSET_HIGHLIGHT,
         string_buffer_size,
@@ -407,9 +407,16 @@ fn pub get_doc(
   let doc_id_buf = string_to_c_buffer(doc_id)
 
   let (_error_out_storage, error_out_ptr) = allocate_and_init_error
+  let json_len_storage = ByteArray.filled(with: 0, times: 8)
+  let json_len_ptr = json_len_storage.pointer
 
   # Call FFI function
-  let result_ptr = tantivy_index_get_doc(idx, doc_id_buf.pointer, error_out_ptr)
+  let result_ptr = tantivy_index_get_doc(
+    idx,
+    doc_id_buf.pointer,
+    json_len_ptr as Pointer[Uint64],
+    error_out_ptr,
+  )
 
   match check_ffi_error(error_out_ptr) {
     case Error(e) -> Result.Error(e)
@@ -418,9 +425,11 @@ fn pub get_doc(
         # Document not found
         Result.Error('Document not found with ID: "${doc_id}"')
       } else {
-        # Parse the JSON result with truncation checking
-        let (json_str, truncated) = c_pointer_to_string_checked(
+        # Copy the JSON using the length reported by Rust instead of scanning
+        # the whole buffer for a NUL terminator.
+        let (json_str, truncated) = c_pointer_to_string_with_len(
           result_ptr,
+          read_usize(json_len_ptr),
           json_buffer_size,
         )
 
@@ -468,6 +477,7 @@ fn pub get_docs(
   let (ids_array_buf, _ctx) = string_array_to_c_pointers(doc_ids)
 
   let num_results_out_storage = ByteArray.filled(with: 0, times: 8)
+  let doc_lengths_storage = ByteArray.filled(with: 0, times: num_ids * PTR_SIZE)
   let (_error_out_storage, error_out_ptr) = allocate_and_init_error
 
   let num_results_out_ptr = num_results_out_storage.pointer
@@ -479,6 +489,7 @@ fn pub get_docs(
     idx,
     ids_array_buf.pointer,
     num_ids as Int64,
+    doc_lengths_storage.pointer as Pointer[Uint64],
     num_results_out_ptr as Pointer[Uint64],
     error_out_ptr,
   )
@@ -514,8 +525,12 @@ fn pub get_docs(
               as Pointer[Uint8]
 
             let doc_json = if (doc_ptr as Int) != 0 {
-              let (json_str, truncated) = c_pointer_to_string_checked(
+              let doc_len = read_usize(
+                pointer_offset(doc_lengths_storage.pointer, j * PTR_SIZE),
+              )
+              let (json_str, truncated) = c_pointer_to_string_with_len(
                 doc_ptr,
+                doc_len,
                 json_buffer_size,
               )
 
@@ -621,7 +636,7 @@ fn pub aggregate_terms(
     while j < num_results {
       let base_ptr = c_array_element_ptr(results_ptr, j, AGGREGATION_SIZE)
 
-      let key = read_string_field(
+      let (key, _truncated) = read_string_field_with_len(
         base_ptr,
         AGGREGATION_OFFSET_KEY,
         string_buffer_size,
