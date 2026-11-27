@@ -138,6 +138,89 @@ fn pub tests(t: mut Tests) {
     cleanup_test_index(path)
   })
 
+  # Multi-valued fields must round-trip through get_doc and get_docs
+  t.test(
+    'Multi-valued fields round-trip through get_doc and get_docs',
+    fn (t) {
+      let path = temp_index_path('multi-value')
+      let config = match TantivyConfig.new(path) {
+        case Ok(c) -> c
+        case Error(_) -> {
+          cleanup_test_index(path)
+
+          return
+        }
+      }
+      let mut manager = TantivyIndexManager.new(config)
+
+      match manager.open {
+        case Ok(_) -> {}
+        case Error(_) -> {
+          t.true(true)
+
+          let _ = manager.close
+
+          cleanup_test_index(path)
+
+          return
+        }
+      }
+
+      let fields = [
+        ('subject', 'multi'),
+        ('labels', 'first'),
+        ('labels', 'second'),
+      ]
+
+      match manager.add_doc('multi-doc', fields) {
+        case Ok(_) -> {}
+        case Error(_) -> {
+          t.true(false)
+
+          let _ = manager.close
+
+          cleanup_test_index(path)
+
+          return
+        }
+      }
+
+      match manager.commit {
+        case Ok(_) -> {}
+        case Error(_) -> {
+          t.true(false)
+
+          let _ = manager.close
+
+          cleanup_test_index(path)
+
+          return
+        }
+      }
+
+      match manager.get_doc('multi-doc') {
+        case Ok(doc) -> t.true(doc.contains?('"labels":["first","second"]'))
+        case Error(_) -> t.true(false)
+      }
+
+      match manager.get_docs(['multi-doc']) {
+        case Ok(docs) -> {
+          let found = match docs.get(0) {
+            case Ok(doc) -> doc.clone
+            case Error(_) -> ''
+          }
+
+          t.true(found.contains?('"labels":["first","second"]'))
+        }
+        case Error(_) -> t.true(false)
+      }
+
+      let _ = manager.close
+
+      cleanup_test_index(path)
+    },
+  )
+
   # Delete operations tests
   t.test('Delete document', fn (t) {
     let path = temp_index_path('007')

@@ -622,30 +622,47 @@ fn document_to_json_map(
 ) -> serde_json::Map<String, serde_json::Value> {
     let mut json_map = serde_json::Map::new();
 
-    // Extract all stored fields from the document, preserving types
+    // Extract all stored fields from the document, preserving types. Tantivy
+    // documents are multi-valued, so emit an array when a field is stored more
+    // than once; single-valued fields stay scalars for backwards compatibility.
     for field in schema.fields() {
         let (field, _entry) = field;
         let field_name = schema.get_field_name(field);
 
-        if let Some(field_value) = doc.get_first(field) {
-            let json_value = if let Some(text) = field_value.as_str() {
-                serde_json::Value::String(text.to_string())
-            } else if let Some(num) = field_value.as_i64() {
-                serde_json::Value::Number(serde_json::Number::from(num))
-            } else if let Some(num) = field_value.as_u64() {
-                serde_json::Value::Number(serde_json::Number::from(num))
-            } else if let Some(num) = field_value.as_f64() {
-                // f64 requires special handling for JSON
-                serde_json::Number::from_f64(num)
-                    .map(serde_json::Value::Number)
-                    .unwrap_or_else(|| serde_json::Value::String(num.to_string()))
-            } else if let Some(b) = field_value.as_bool() {
-                serde_json::Value::Bool(b)
-            } else {
-                continue;
-            };
+        let values: Vec<serde_json::Value> = doc
+            .get_all(field)
+            .filter_map(|field_value| {
+                if let Some(text) = field_value.as_str() {
+                    Some(serde_json::Value::String(text.to_string()))
+                } else if let Some(num) = field_value.as_i64() {
+                    Some(serde_json::Value::Number(serde_json::Number::from(num)))
+                } else if let Some(num) = field_value.as_u64() {
+                    Some(serde_json::Value::Number(serde_json::Number::from(num)))
+                } else if let Some(num) = field_value.as_f64() {
+                    // f64 requires special handling for JSON
+                    Some(
+                        serde_json::Number::from_f64(num)
+                            .map(serde_json::Value::Number)
+                            .unwrap_or_else(|| serde_json::Value::String(num.to_string())),
+                    )
+                } else if let Some(b) = field_value.as_bool() {
+                    Some(serde_json::Value::Bool(b))
+                } else {
+                    None
+                }
+            })
+            .collect();
 
-            json_map.insert(field_name.to_string(), json_value);
+        match values.len() {
+            0 => {}
+            1 => {
+                if let Some(value) = values.into_iter().next() {
+                    json_map.insert(field_name.to_string(), value);
+                }
+            }
+            _ => {
+                json_map.insert(field_name.to_string(), serde_json::Value::Array(values));
+            }
         }
     }
 
@@ -2731,6 +2748,26 @@ mod tests {
         let top = aggregate_terms_scan(&searcher, &tantivy::query::AllQuery, field, 1).unwrap();
 
         assert_eq!(top, vec![("red".to_string(), 15)]);
+    }
+
+    #[test]
+    fn test_document_to_json_map_preserves_multi_valued_fields() {
+        let mut builder = Schema::builder();
+        builder.add_text_field("labels", STRING | STORED);
+        builder.add_text_field("subject", STRING | STORED);
+        let schema = builder.build();
+        let labels = schema.get_field("labels").unwrap();
+        let subject = schema.get_field("subject").unwrap();
+
+        let mut doc = tantivy::doc!();
+        doc.add_text(subject, "hello");
+        doc.add_text(labels, "a");
+        doc.add_text(labels, "b");
+
+        let map = document_to_json_map(&doc, &schema, None);
+
+        assert_eq!(map.get("subject"), Some(&serde_json::Value::String("hello".to_string())));
+        assert_eq!(map.get("labels"), Some(&serde_json::json!(["a", "b"])));
     }
 
     #[test]
