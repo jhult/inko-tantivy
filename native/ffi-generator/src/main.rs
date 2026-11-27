@@ -10,31 +10,38 @@ use std::mem::{offset_of, size_of};
 use std::path::PathBuf;
 
 mod ffi_layout {
-    include!("src/ffi_layout.rs");
+    include!("../../tantivy-c/src/ffi_layout.rs");
 }
 
 use ffi_layout::*;
 
 fn main() {
-    println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=src/lib.rs");
-    println!("cargo:rerun-if-changed=src/ffi_layout.rs");
-
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let mut inko_ffi_path = manifest_dir;
     inko_ffi_path.push("../../src/tantivy/ffi.inko");
 
     generate_ffi_constants(&inko_ffi_path);
+    println!("Generated {}", inko_ffi_path.display());
 }
 
 fn generate_ffi_constants(output_path: &PathBuf) {
     let mut output = File::create(output_path).expect("Failed to create ffi.inko");
 
-    writeln!(output, "# This Source Code Form is subject to the terms of the Mozilla Public")
-        .unwrap();
-    writeln!(output, "# License, v. 2.0. If a copy of the MPL was not distributed with this")
-        .unwrap();
-    writeln!(output, "# file, You can obtain one at https://mozilla.org/MPL/2.0/.").unwrap();
+    writeln!(
+        output,
+        "# This Source Code Form is subject to the terms of the Mozilla Public"
+    )
+    .unwrap();
+    writeln!(
+        output,
+        "# License, v. 2.0. If a copy of the MPL was not distributed with this"
+    )
+    .unwrap();
+    writeln!(
+        output,
+        "# file, You can obtain one at https://mozilla.org/MPL/2.0/."
+    )
+    .unwrap();
     writeln!(output, "#").unwrap();
     writeln!(output, "# Tantivy FFI bindings").unwrap();
     writeln!(output, "#").unwrap();
@@ -43,13 +50,28 @@ fn generate_ffi_constants(output_path: &PathBuf) {
         "# This module contains all FFI function declarations and C struct layout constants."
     )
     .unwrap();
-    writeln!(output, "# The struct layout constants are auto-generated from Rust code by build.rs")
-        .unwrap();
+    writeln!(
+        output,
+        "# The struct layout constants are auto-generated from Rust code by build.rs"
+    )
+    .unwrap();
     writeln!(output, "#").unwrap();
 
-    writeln!(output, "# Default buffer size for reading JSON from Tantivy").unwrap();
-    writeln!(output, "# Increased to 1MB to handle large documents with many fields").unwrap();
-    writeln!(output, "# If documents exceed this size, an error will be returned").unwrap();
+    writeln!(
+        output,
+        "# Default buffer size for reading JSON from Tantivy"
+    )
+    .unwrap();
+    writeln!(
+        output,
+        "# Increased to 1MB to handle large documents with many fields"
+    )
+    .unwrap();
+    writeln!(
+        output,
+        "# If documents exceed this size, an error will be returned"
+    )
+    .unwrap();
     writeln!(output, "let pub DEFAULT_JSON_BUFFER_SIZE = 1_048_576 # 1MB").unwrap();
     writeln!(output).unwrap();
 
@@ -63,7 +85,11 @@ fn generate_ffi_constants(output_path: &PathBuf) {
         "# 4KB should be sufficient for most fields while preventing excessive truncation"
     )
     .unwrap();
-    writeln!(output, "let pub DEFAULT_STRING_FIELD_BUFFER_SIZE = 4096 # 4KB").unwrap();
+    writeln!(
+        output,
+        "let pub DEFAULT_STRING_FIELD_BUFFER_SIZE = 4096 # 4KB"
+    )
+    .unwrap();
     writeln!(output).unwrap();
 
     writeln!(output, "# Buffer size for error messages from Rust").unwrap();
@@ -71,7 +97,11 @@ fn generate_ffi_constants(output_path: &PathBuf) {
     writeln!(output, "let pub TANTIVY_ERROR_BUFFER_SIZE = 1024 # 1KB").unwrap();
     writeln!(output).unwrap();
 
-    writeln!(output, "# FFI Struct layout constants (64-bit architecture)").unwrap();
+    writeln!(
+        output,
+        "# FFI Struct layout constants (64-bit architecture)"
+    )
+    .unwrap();
     writeln!(
         output,
         "# These are auto-generated from Rust struct definitions in native/tantivy-c/src/lib.rs"
@@ -84,7 +114,11 @@ fn generate_ffi_constants(output_path: &PathBuf) {
     .unwrap();
     writeln!(output).unwrap();
 
-    writeln!(output, "# Pointer size on 64-bit systems (all pointers are 8 bytes)").unwrap();
+    writeln!(
+        output,
+        "# Pointer size on 64-bit systems (all pointers are 8 bytes)"
+    )
+    .unwrap();
     writeln!(output, "let pub PTR_SIZE = 8").unwrap();
     writeln!(output).unwrap();
 
@@ -94,8 +128,14 @@ fn generate_ffi_constants(output_path: &PathBuf) {
         size_of::<TantivyConfig>(),
         &[
             ("index_path", offset_of!(TantivyConfig, index_path)),
-            ("reader_memory_budget_bytes", offset_of!(TantivyConfig, reader_memory_budget_bytes)),
-            ("writer_memory_budget_bytes", offset_of!(TantivyConfig, writer_memory_budget_bytes)),
+            (
+                "reader_memory_budget_bytes",
+                offset_of!(TantivyConfig, reader_memory_budget_bytes),
+            ),
+            (
+                "writer_memory_budget_bytes",
+                offset_of!(TantivyConfig, writer_memory_budget_bytes),
+            ),
             ("num_threads", offset_of!(TantivyConfig, num_threads)),
             ("schema_json", offset_of!(TantivyConfig, schema_json)),
         ],
@@ -136,7 +176,10 @@ fn generate_ffi_constants(output_path: &PathBuf) {
         &mut output,
         "Field",
         size_of::<DocField>(),
-        &[("key", offset_of!(DocField, key)), ("value", offset_of!(DocField, value))],
+        &[
+            ("key", offset_of!(DocField, key)),
+            ("value", offset_of!(DocField, value)),
+        ],
     );
 
     generate_struct_constants(
@@ -154,7 +197,11 @@ fn generate_ffi_constants(output_path: &PathBuf) {
     writeln!(output, "import extern \"tantivy_c\"").unwrap();
     writeln!(output).unwrap();
 
-    writeln!(output, "# External FFI functions from the Tantivy C library").unwrap();
+    writeln!(
+        output,
+        "# External FFI functions from the Tantivy C library"
+    )
+    .unwrap();
     writeln!(output).unwrap();
 
     generate_ffi_function(
@@ -168,7 +215,10 @@ fn generate_ffi_constants(output_path: &PathBuf) {
     generate_ffi_function(
         &mut output,
         "tantivy_index_open",
-        &[("config", "Pointer[Uint8]"), ("error_out", "Pointer[Uint8]")],
+        &[
+            ("config", "Pointer[Uint8]"),
+            ("error_out", "Pointer[Uint8]"),
+        ],
         "Pointer[Uint8]",
         "",
     );
@@ -306,7 +356,13 @@ fn generate_ffi_constants(output_path: &PathBuf) {
         "",
     );
 
-    generate_ffi_function(&mut output, "tantivy_string_free", &[("s", "Pointer[Uint8]")], "", "");
+    generate_ffi_function(
+        &mut output,
+        "tantivy_string_free",
+        &[("s", "Pointer[Uint8]")],
+        "",
+        "",
+    );
 
     generate_ffi_function(
         &mut output,
@@ -398,9 +454,11 @@ fn generate_ffi_constants(output_path: &PathBuf) {
     // Trim trailing newline to match inko fmt expectations
     drop(output);
     let content = fs::read_to_string(output_path).unwrap();
-    fs::write(output_path, content.trim_end_matches('\n').to_owned() + "\n").unwrap();
-
-    println!("cargo:warning=Generated ffi.inko at {}", output_path.display());
+    fs::write(
+        output_path,
+        content.trim_end_matches('\n').to_owned() + "\n",
+    )
+    .unwrap();
 }
 
 fn generate_struct_constants(
@@ -421,8 +479,11 @@ fn generate_struct_constants(
 
     for (field_name, offset) in fields {
         let field_name_for_offset = map_field_name_for_offset(field_name);
-        let offset_name =
-            format!("{}_OFFSET_{}", struct_prefix, to_upper_snake_case(field_name_for_offset));
+        let offset_name = format!(
+            "{}_OFFSET_{}",
+            struct_prefix,
+            to_upper_snake_case(field_name_for_offset)
+        );
         writeln!(output, "let pub {} = {}", offset_name, offset).unwrap();
     }
     writeln!(output).unwrap();

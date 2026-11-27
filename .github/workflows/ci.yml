@@ -21,6 +21,19 @@ permissions:
   contents: read
 
 jobs:
+  ffi-bindings:
+    name: Verify FFI Bindings
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Regenerate FFI bindings
+        run: cargo run --quiet --manifest-path native/ffi-generator/Cargo.toml
+
+      - name: Check for drift
+        run: git diff --exit-code -- src/tantivy/ffi.inko
+
   security-audit:
     name: Rust Security Audit
     runs-on: ubuntu-latest
@@ -238,7 +251,9 @@ jobs:
       - name: Check Rust formatting
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         working-directory: native/tantivy-c
-        run: cargo fmt --check
+        run: |
+          cargo fmt --check
+          cargo fmt --check --manifest-path ../ffi-generator/Cargo.toml
 
       - name: Run cargo test
         if: matrix.target == 'x86_64-unknown-linux-gnu'

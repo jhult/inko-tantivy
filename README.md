@@ -137,6 +137,18 @@ The script follows shell best practices with strict error handling, proper quoti
 
 This library uses **cargo-zigbuild** for cross-platform builds, creating native libraries that run on Linux, macOS, and Windows.
 
+### Regenerating FFI Bindings
+
+`src/tantivy/ffi.inko` is generated from the C layouts in
+`native/tantivy-c/src/ffi_layout.rs`. It is checked in, and builds never write
+to the source tree. After changing `ffi_layout.rs`, regenerate it with:
+
+```bash
+cargo run --manifest-path native/ffi-generator/Cargo.toml
+```
+
+CI verifies the checked-in file is up to date.
+
 ### Build Prerequisites
 
 - **Rust 1.88+** (Tantivy 0.27's minimum supported Rust version)

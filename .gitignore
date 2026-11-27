@@ -8,6 +8,7 @@
 
 # Rust target directory
 native/tantivy-c/target
+native/ffi-generator/target
 *.dylib
 
 # Generated benchmark output

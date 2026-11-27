@@ -10,6 +10,14 @@ cargo build --release
 
 This will create `target/release/libtantivy_c.dylib` (macOS) or `target/release/libtantivy_c.so` (Linux).
 
+The Inko binding constants in `src/tantivy/ffi.inko` are generated from
+`src/ffi_layout.rs` by the `native/ffi-generator` crate. Builds do not touch
+the source tree; after changing a layout, run:
+
+```bash
+cargo run --manifest-path ../ffi-generator/Cargo.toml
+```
+
 ## Installation
 
 ### Option 1: System Installation (Recommended for Production)
