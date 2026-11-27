@@ -95,32 +95,43 @@ pub struct TantivyIndexWrapper {
 // 2. The email schema's subject/body fields.
 // 3. Every indexed text field in the schema.
 //
-// The final fallback makes custom schemas without `default_search_fields` usable
-// instead of silently rejecting every query.
-fn resolve_default_search_fields(schema: &Schema, requested: &[String]) -> Vec<Field> {
-    let mut fields: Vec<Field> = Vec::new();
-
-    // Use the explicitly configured fields only if all of them exist in the
-    // on-disk schema. For an existing index the on-disk schema is authoritative
-    // and a stale config may reference fields that no longer exist.
+// A non-empty list must resolve completely: silently broadening the search
+// because one configured field is missing hides configuration mistakes.
+fn resolve_default_search_fields(
+    schema: &Schema,
+    requested: &[String],
+) -> Result<Vec<Field>, String> {
     if !requested.is_empty() {
-        let resolved: Vec<Field> =
-            requested.iter().filter_map(|name| schema.get_field(name).ok()).collect();
+        let mut fields = Vec::with_capacity(requested.len());
+        let mut missing = Vec::new();
 
-        if resolved.len() == requested.len() {
-            fields = resolved;
+        for name in requested {
+            match schema.get_field(name) {
+                Ok(field) => fields.push(field),
+                Err(_) => missing.push(name.as_str()),
+            }
         }
+
+        if !missing.is_empty() {
+            return Err(format!(
+                "default_search_fields contains fields that are not present in the index schema: \
+                 {}. Remove them from the configuration or open an index that has those fields.",
+                missing.join(", ")
+            ));
+        }
+
+        return Ok(fields);
     }
 
-    if fields.is_empty() {
-        // Only use the email-schema fallback when both subject and body are
-        // present; a custom schema may happen to define one of those names.
-        if let (Ok(subject), Ok(body)) = (
-            schema.get_field(DEFAULT_SEARCH_FIELD_SUBJECT),
-            schema.get_field(DEFAULT_SEARCH_FIELD_BODY),
-        ) {
-            fields = vec![subject, body];
-        }
+    let mut fields: Vec<Field> = Vec::new();
+
+    // Only use the email-schema fallback when both subject and body are
+    // present; a custom schema may happen to define one of those names.
+    if let (Ok(subject), Ok(body)) = (
+        schema.get_field(DEFAULT_SEARCH_FIELD_SUBJECT),
+        schema.get_field(DEFAULT_SEARCH_FIELD_BODY),
+    ) {
+        fields = vec![subject, body];
     }
 
     if fields.is_empty() {
@@ -133,7 +144,7 @@ fn resolve_default_search_fields(schema: &Schema, requested: &[String]) -> Vec<F
             .collect();
     }
 
-    fields
+    Ok(fields)
 }
 
 // Schema configuration structures for JSON parsing
@@ -822,9 +833,10 @@ pub unsafe extern "C" fn tantivy_index_open(
     // schema that differs from the on-disk schema would make field lookups and
     // document decoding operate on a different schema than the index itself.
     let (requested_schema, default_field_names) = if cfg.schema_json.is_null() {
-        let defaults =
-            vec![DEFAULT_SEARCH_FIELD_SUBJECT.to_string(), DEFAULT_SEARCH_FIELD_BODY.to_string()];
-        (None, defaults)
+        // No explicit configuration: let resolve_default_search_fields pick the
+        // email subject/body fields, or every indexed text field for an
+        // on-disk custom schema.
+        (None, Vec::new())
     } else {
         // Parse custom schema from JSON
         let schema_json_str = match c_str_to_string(cfg.schema_json) {
@@ -908,7 +920,13 @@ pub unsafe extern "C" fn tantivy_index_open(
     };
 
     // Resolve and cache the fields used for query parsing.
-    let default_search_fields = resolve_default_search_fields(&schema, &default_field_names);
+    let default_search_fields = match resolve_default_search_fields(&schema, &default_field_names) {
+        Ok(fields) => fields,
+        Err(e) => {
+            *error_out = create_error_string(&e);
+            return std::ptr::null_mut();
+        }
+    };
 
     // Cache QueryParser to avoid recreation on every search operation.
     // Safe to cache since schema is immutable after index creation.
@@ -2731,5 +2749,43 @@ mod tests {
 
         assert!(err.contains("unknown field"), "unexpected error: {err}");
         assert!(err.contains("feilds"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn test_resolve_default_search_fields_rejects_partial_match() {
+        let mut builder = Schema::builder();
+        builder.add_text_field("title", TEXT | STORED);
+        let schema = builder.build();
+        let requested = vec!["title".to_string(), "missing".to_string()];
+
+        let err = resolve_default_search_fields(&schema, &requested).unwrap_err();
+
+        assert!(err.contains("missing"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn test_resolve_default_search_fields_falls_back_when_empty() {
+        let mut builder = Schema::builder();
+        builder.add_text_field("title", TEXT | STORED);
+        let schema = builder.build();
+        let field = schema.get_field("title").unwrap();
+
+        let fields = resolve_default_search_fields(&schema, &[]).unwrap();
+
+        assert_eq!(fields, vec![field]);
+    }
+
+    #[test]
+    fn test_resolve_default_search_fields_uses_complete_list() {
+        let mut builder = Schema::builder();
+        builder.add_text_field("title", TEXT | STORED);
+        builder.add_text_field("body", TEXT | STORED);
+        let schema = builder.build();
+        let body = schema.get_field("body").unwrap();
+        let requested = vec!["body".to_string()];
+
+        let fields = resolve_default_search_fields(&schema, &requested).unwrap();
+
+        assert_eq!(fields, vec![body]);
     }
 }

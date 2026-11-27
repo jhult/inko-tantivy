@@ -802,4 +802,96 @@ fn pub tests(t: mut Tests) {
 
     cleanup_test_index(path)
   })
+
+  t.test(
+    'Stale default_search_fields are rejected instead of broadened',
+    fn (t) {
+      let path = temp_index_path('schema-stale-default-fields')
+      let base_schema = '{
+      "fields": [
+        {"name": "id", "type": "string", "indexed": true, "stored": true},
+        {"name": "title", "type": "text", "indexed": true, "stored": true}
+      ]
+    }'
+
+      let config = match TantivyConfig.new(path) {
+        case Ok(c) -> c
+        case Error(_) -> {
+          cleanup_test_index(path)
+          t.true(false)
+          return
+        }
+      }
+
+      let config_with_schema = match config.with_schema_json(base_schema) {
+        case Ok(c) -> c
+        case Error(_) -> {
+          cleanup_test_index(path)
+          t.true(false)
+          return
+        }
+      }
+
+      let mut manager = TantivyIndexManager.new(config_with_schema)
+
+      match manager.open {
+        case Ok(_) -> {
+          match manager.add_doc('doc-1', [('title', 'Hello')]) {
+            case Ok(_) -> {}
+            case Error(_) -> t.true(false)
+          }
+        }
+        case Error(_) -> t.true(false)
+      }
+
+      let _ = manager.close
+
+      # The on-disk schema has no "extra" field, but the stale config both
+      # defines it and lists it as a default search field. Open must fail
+      # instead of silently searching every indexed text field.
+      let stale_schema = '{
+      "fields": [
+        {"name": "id", "type": "string", "indexed": true, "stored": true},
+        {"name": "title", "type": "text", "indexed": true, "stored": true},
+        {"name": "extra", "type": "text", "indexed": true, "stored": true}
+      ],
+      "default_search_fields": ["title", "extra"]
+    }'
+
+      let reopen_config = match TantivyConfig.new(path) {
+        case Ok(c) -> c
+        case Error(_) -> {
+          cleanup_test_index(path)
+          t.true(false)
+          return
+        }
+      }
+
+      let reopen_with_schema = match
+        reopen_config.with_schema_json(stale_schema)
+      {
+        case Ok(c) -> c
+        case Error(_) -> {
+          cleanup_test_index(path)
+          t.true(false)
+          return
+        }
+      }
+
+      let mut reopened = TantivyIndexManager.new(reopen_with_schema)
+
+      match reopened.open {
+        case Ok(_) -> {
+          let _ = reopened.close
+
+          cleanup_test_index(path)
+          t.false(true)
+        }
+        case Error(e) -> {
+          cleanup_test_index(path)
+          t.true(e.contains?('extra'))
+        }
+      }
+    },
+  )
 }
