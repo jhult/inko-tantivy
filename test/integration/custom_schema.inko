@@ -322,6 +322,134 @@ fn pub tests(t: mut Tests) {
     }
   })
 
+  t.test('Schema without an id field is rejected on open', fn (t) {
+    let path = temp_index_path('custom-schema-no-id')
+    let schema_json = '{
+      "fields": [
+        {"name": "title", "type": "text", "indexed": true, "stored": true}
+      ]
+    }'
+
+    let config = match TantivyConfig.new(path) {
+      case Ok(c) -> c
+      case Error(_) -> {
+        cleanup_test_index(path)
+        t.true(false)
+        return
+      }
+    }
+
+    let config_with_schema = match config.with_schema_json(schema_json) {
+      case Ok(c) -> c
+      case Error(_) -> {
+        cleanup_test_index(path)
+        t.true(false)
+        return
+      }
+    }
+
+    let mut manager = TantivyIndexManager.new(config_with_schema)
+
+    match manager.open {
+      case Ok(_) -> {
+        let _ = manager.close
+
+        cleanup_test_index(path)
+        t.false(true)
+      }
+      case Error(e) -> {
+        cleanup_test_index(path)
+        t.true(e.contains?("'id'"))
+      }
+    }
+  })
+
+  t.test('Schema with a non-text id field is rejected on open', fn (t) {
+    let path = temp_index_path('custom-schema-u64-id')
+    let schema_json = '{
+      "fields": [
+        {"name": "id", "type": "u64", "indexed": true, "stored": true},
+        {"name": "title", "type": "text", "indexed": true, "stored": true}
+      ]
+    }'
+
+    let config = match TantivyConfig.new(path) {
+      case Ok(c) -> c
+      case Error(_) -> {
+        cleanup_test_index(path)
+        t.true(false)
+        return
+      }
+    }
+
+    let config_with_schema = match config.with_schema_json(schema_json) {
+      case Ok(c) -> c
+      case Error(_) -> {
+        cleanup_test_index(path)
+        t.true(false)
+        return
+      }
+    }
+
+    let mut manager = TantivyIndexManager.new(config_with_schema)
+
+    match manager.open {
+      case Ok(_) -> {
+        let _ = manager.close
+
+        cleanup_test_index(path)
+        t.false(true)
+      }
+      case Error(e) -> {
+        cleanup_test_index(path)
+        t.true(e.contains?('must be a text field'))
+      }
+    }
+  })
+
+  t.test('Schema with an unindexed id field is rejected on open', fn (t) {
+    let path = temp_index_path('custom-schema-unindexed-id')
+    let schema_json = '{
+      "fields": [
+        {"name": "id", "type": "string", "indexed": false, "stored": true},
+        {"name": "title", "type": "text", "indexed": true, "stored": true}
+      ]
+    }'
+
+    let config = match TantivyConfig.new(path) {
+      case Ok(c) -> c
+      case Error(_) -> {
+        cleanup_test_index(path)
+        t.true(false)
+        return
+      }
+    }
+
+    let config_with_schema = match config.with_schema_json(schema_json) {
+      case Ok(c) -> c
+      case Error(_) -> {
+        cleanup_test_index(path)
+        t.true(false)
+        return
+      }
+    }
+
+    let mut manager = TantivyIndexManager.new(config_with_schema)
+
+    match manager.open {
+      case Ok(_) -> {
+        let _ = manager.close
+
+        cleanup_test_index(path)
+        t.false(true)
+      }
+      case Error(e) -> {
+        cleanup_test_index(path)
+        t.true(e.contains?('must be indexed'))
+      }
+    }
+  })
+
   t.test('Multi-field search with custom schema', fn (t) {
     let path = temp_index_path('custom-schema-007')
     let schema_json = '{

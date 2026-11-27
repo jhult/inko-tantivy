@@ -207,6 +207,43 @@ fn validate_field_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+// Validate the schema's document-ID field.
+//
+// The wrapper stores each document's ID in a field named "id" and uses it for
+// get_doc, delete and every search hit. Without an indexed, stored text field
+// named "id", IDs are silently dropped and searches return no results.
+fn validate_id_field(schema: &Schema) -> Result<(), String> {
+    let field = schema.get_field("id").map_err(|_| {
+        "Schema must contain a field named 'id' to store document IDs; add \
+         {\"name\": \"id\", \"type\": \"string\", \"indexed\": true, \"stored\": true} \
+         to the schema's fields"
+            .to_string()
+    })?;
+
+    match schema.get_field_entry(field).field_type() {
+        FieldType::Str(options) => {
+            if options.get_indexing_options().is_none() {
+                return Err(
+                    "Schema field 'id' must be indexed so documents can be looked up and deleted by ID"
+                        .to_string(),
+                );
+            }
+
+            if !options.is_stored() {
+                return Err(
+                    "Schema field 'id' must be stored so documents can report their ID".to_string()
+                );
+            }
+
+            Ok(())
+        }
+        other => Err(format!(
+            "Schema field 'id' must be a text field (\"string\" or \"text\"), found {:?}",
+            other
+        )),
+    }
+}
+
 fn build_schema_from_json(json_str: &str) -> Result<(Schema, Vec<String>), String> {
     let config: SchemaConfig = serde_json::from_str(json_str)
         .map_err(|e| format!("Failed to parse schema JSON: {}", e))?;
@@ -275,6 +312,7 @@ fn build_schema_from_json(json_str: &str) -> Result<(Schema, Vec<String>), Strin
     }
 
     let schema = schema_builder.build();
+    validate_id_field(&schema)?;
 
     if !config.default_search_fields.is_empty() {
         for field_name in &config.default_search_fields {
@@ -830,6 +868,13 @@ pub unsafe extern "C" fn tantivy_index_open(
 
     // Always use the schema stored with the index.
     let schema = index.schema();
+
+    // The on-disk schema is authoritative for an existing index, so validate
+    // it here even when the caller supplied a valid schema JSON.
+    if let Err(e) = validate_id_field(&schema) {
+        *error_out = create_error_string(&e);
+        return std::ptr::null_mut();
+    }
 
     // Translate the reader memory budget into a doc-store cache size. Tantivy
     // decompresses documents in 16KB blocks; the default cache is 100 blocks.
