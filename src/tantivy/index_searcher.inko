@@ -34,6 +34,9 @@ import tantivy.types (
   TantivyAggregationResult, TantivyResult, TantivySuggestion,
 )
 
+# Default number of facet values returned by get_facet_counts
+let DEFAULT_FACET_LIMIT = 1000
+
 # Parse a C array of TantivySuggestion structs into Inko values and free it.
 fn parse_suggestions(
   results_ptr_addr: Int,
@@ -488,7 +491,7 @@ fn pub aggregate_terms(
   Result.Ok(results)
 }
 
-# Get facet counts for a field (uses default limit of 1000)
+# Get facet counts for a field (uses DEFAULT_FACET_LIMIT)
 # For custom limits, use aggregate_terms() directly
 fn pub get_facet_counts(
   idx: Pointer[Uint8],
@@ -496,7 +499,13 @@ fn pub get_facet_counts(
   field_name: String,
   query: String,
 ) -> Result[Array[TantivyAggregationResult], String] {
-  aggregate_terms(idx, string_buffer_size, field_name, query, 1000)
+  aggregate_terms(
+    idx,
+    string_buffer_size,
+    field_name,
+    query,
+    DEFAULT_FACET_LIMIT,
+  )
 }
 
 # Autocomplete: Get suggestions for a prefix query

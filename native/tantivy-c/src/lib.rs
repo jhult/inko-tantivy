@@ -2363,20 +2363,6 @@ pub unsafe extern "C" fn tantivy_suggestions_free(
     free_boxed_slice(results, num_results);
 }
 
-// Get facet counts for a field
-// Wrapper around tantivy_aggregate_terms with a fixed limit of 1000
-#[no_mangle]
-pub unsafe extern "C" fn tantivy_get_facet_counts(
-    index: *mut TantivyIndexWrapper,
-    field_name: *const c_char,
-    query: *const c_char,
-    results_out: *mut *mut TantivyAggregationResult,
-    num_results_out: *mut size_t,
-    error_out: *mut *mut c_char,
-) -> c_int {
-    tantivy_aggregate_terms(index, field_name, query, 1000, results_out, num_results_out, error_out)
-}
-
 // Simple ping function to check if the FFI library is loaded
 // Returns 1 if the library is available, 0 otherwise
 // This is much more efficient than creating an index just to check availability

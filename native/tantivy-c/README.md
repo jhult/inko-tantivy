@@ -65,8 +65,8 @@ The library exports the following functions for use from Inko:
 - `tantivy_index_rollback` - Rollback pending changes
 - `tantivy_index_get_doc` - Get a document by ID
 - `tantivy_index_get_docs` - Get multiple documents by ID
-- `tantivy_aggregate_terms` - Aggregate document counts by field values
-- `tantivy_get_facet_counts` - Get facet counts for a field
+- `tantivy_aggregate_terms` - Aggregate document counts by field values (also
+  used for facet counting)
 - `tantivy_autocomplete` - Get autocomplete suggestions
 - `tantivy_did_you_mean` - Get fuzzy spelling suggestions
 - Memory management functions for freeing allocated results
@@ -89,7 +89,8 @@ If integration tests are skipped, it means the FFI library is not accessible. Th
 
 ### Facet Counting
 
-The `tantivy_get_facet_counts` function currently uses manual term aggregation rather than Tantivy's hierarchical Facet features. This is appropriate for the email search use case, where we're counting documents by simple string values (mailbox names, flags, labels, etc.) rather than hierarchical categories.
+Facet counting is implemented by the Inko `get_facet_counts` helper, which calls
+`tantivy_aggregate_terms` rather than using Tantivy's hierarchical Facet features. This is appropriate for the email search use case, where we're counting documents by simple string values (mailbox names, flags, labels, etc.) rather than hierarchical categories.
 
 For true hierarchical faceting, you would need to:
 1. Define fields with the `FACET` option in the schema
