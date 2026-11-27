@@ -1075,9 +1075,15 @@ pub unsafe extern "C" fn tantivy_index_add_doc(
     let mut doc = tantivy::doc!();
 
     // Add document ID
-    if let Ok(id_field) = wrapper.schema.get_field("id") {
-        doc.add_text(id_field, &doc_id_str);
-    }
+    let id_field = match wrapper.schema.get_field("id") {
+        Ok(field) => field,
+        Err(e) => {
+            *error_out = create_error_string(&format!("ID field not found: {}", e));
+            return -1;
+        }
+    };
+
+    doc.add_text(id_field, &doc_id_str);
 
     // Add fields
     let fields_slice = slice::from_raw_parts(fields, num_fields);
@@ -1112,6 +1118,10 @@ pub unsafe extern "C" fn tantivy_index_add_doc(
             }
         }
     }
+
+    // Upsert: remove any previously indexed document with this ID so that
+    // re-indexing an ID replaces it instead of appending a duplicate.
+    wrapper.writer.delete_term(tantivy::Term::from_field_text(id_field, &doc_id_str));
 
     // Add document to writer
     match wrapper.writer.add_document(doc) {
@@ -1162,6 +1172,14 @@ pub unsafe extern "C" fn tantivy_index_add_docs_batch(
         return 0;
     }
 
+    let id_field = match wrapper.schema.get_field("id") {
+        Ok(field) => field,
+        Err(e) => {
+            *error_out = create_error_string(&format!("ID field not found: {}", e));
+            return -1;
+        }
+    };
+
     let docs_slice = slice::from_raw_parts(documents, num_docs);
     let mut added_count = 0;
 
@@ -1192,9 +1210,7 @@ pub unsafe extern "C" fn tantivy_index_add_docs_batch(
         let mut doc = tantivy::doc!();
 
         // Add document ID
-        if let Ok(id_field) = wrapper.schema.get_field("id") {
-            doc.add_text(id_field, &doc_id_str);
-        }
+        doc.add_text(id_field, &doc_id_str);
 
         // Add fields
         let fields_slice = slice::from_raw_parts(batch_doc.fields, batch_doc.num_fields);
@@ -1230,6 +1246,10 @@ pub unsafe extern "C" fn tantivy_index_add_docs_batch(
                 }
             }
         }
+
+        // Upsert: remove any previously indexed document with this ID so that
+        // re-indexing an ID replaces it instead of appending a duplicate.
+        wrapper.writer.delete_term(tantivy::Term::from_field_text(id_field, &doc_id_str));
 
         // Add document to writer
         match wrapper.writer.add_document(doc) {

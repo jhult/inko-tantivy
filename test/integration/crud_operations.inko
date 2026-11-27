@@ -221,6 +221,74 @@ fn pub tests(t: mut Tests) {
     },
   )
 
+  # Re-adding an existing document ID must update it, not duplicate it
+  t.test('Re-adding a document ID replaces the existing document', fn (t) {
+    let path = temp_index_path('upsert')
+    let config = match TantivyConfig.new(path) {
+      case Ok(c) -> c
+      case Error(_) -> {
+        cleanup_test_index(path)
+
+        return
+      }
+    }
+    let mut manager = TantivyIndexManager.new(config)
+
+    match manager.open {
+      case Ok(_) -> {}
+      case Error(_) -> {
+        t.true(true)
+
+        let _ = manager.close
+
+        cleanup_test_index(path)
+
+        return
+      }
+    }
+
+    let first = [('subject', 'hello'), ('labels', 'a'), ('labels', 'b')]
+
+    match manager.add_doc('upsert-doc', first) {
+      case Ok(_) -> {}
+      case Error(_) -> t.true(false)
+    }
+
+    match manager.commit {
+      case Ok(_) -> {}
+      case Error(_) -> t.true(false)
+    }
+
+    match manager.add_doc('upsert-doc', [('subject', 'hello again')]) {
+      case Ok(_) -> {}
+      case Error(_) -> t.true(false)
+    }
+
+    match manager.commit {
+      case Ok(_) -> {}
+      case Error(_) -> t.true(false)
+    }
+
+    match manager.count('') {
+      case Ok(count) -> t.equal(count, 1)
+      case Error(_) -> t.true(false)
+    }
+
+    match manager.search('', 10, 0) {
+      case Ok(results) -> t.equal(results.size, 1)
+      case Error(_) -> t.true(false)
+    }
+
+    match manager.get_doc('upsert-doc') {
+      case Ok(doc) -> t.true(doc.contains?('hello again'))
+      case Error(_) -> t.true(false)
+    }
+
+    let _ = manager.close
+
+    cleanup_test_index(path)
+  })
+
   # Delete operations tests
   t.test('Delete document', fn (t) {
     let path = temp_index_path('007')

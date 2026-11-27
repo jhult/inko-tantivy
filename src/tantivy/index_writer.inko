@@ -81,9 +81,9 @@ fn pub add_doc(
     Result.Error(
       'Failed to index document with ID: "${doc_id}". '
         + 'Possible causes: 1) Invalid field names, 2) Data exceeds buffer size, '
-        + '3) Duplicate document ID, 4) Schema mismatch. '
+        + '3) Schema mismatch. '
         + 'Suggestions: Check field names match schema, reduce document size, '
-        + 'or verify document ID is unique.',
+        + 'or verify the document ID is not empty.',
     )
   }
 }
@@ -212,9 +212,8 @@ fn pub add_docs_batch(
     Result.Error(
       'Failed to add documents batch. '
         + 'Possible causes: 1) Invalid field names in one or more documents, '
-        + '2) Data exceeds buffer size, 3) Duplicate document IDs, 4) Schema mismatch. '
-        + 'Suggestions: Check field names match schema, reduce document sizes, '
-        + 'or verify document IDs are unique.',
+        + '2) Data exceeds buffer size, 3) Schema mismatch. '
+        + 'Suggestions: Check field names match schema or reduce document sizes.',
     )
   }
 }
