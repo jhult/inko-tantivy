@@ -83,6 +83,9 @@ pub struct TantivyIndexWrapper {
     // Cache QueryParser to avoid recreation on every search operation
     // Safe to cache since schema is immutable after index creation
     query_parser: QueryParser,
+    // True when documents were added or deleted since the last commit/rollback.
+    // Used to decide whether close() needs to commit before releasing the index.
+    pending_changes: bool,
 }
 
 // Resolve the fields used by the cached QueryParser.
@@ -864,8 +867,15 @@ pub unsafe extern "C" fn tantivy_index_open(
     // Safe to cache since schema is immutable after index creation.
     let query_parser = QueryParser::for_index(&index, default_search_fields.clone());
 
-    let wrapper =
-        TantivyIndexWrapper { index, reader, writer, schema, default_search_fields, query_parser };
+    let wrapper = TantivyIndexWrapper {
+        index,
+        reader,
+        writer,
+        schema,
+        default_search_fields,
+        query_parser,
+        pending_changes: false,
+    };
 
     Box::into_raw(Box::new(wrapper))
 }
@@ -903,7 +913,23 @@ pub unsafe extern "C" fn tantivy_index_close(
         return -1;
     }
 
-    let _wrapper = Box::from_raw(index);
+    let mut wrapper = Box::from_raw(index);
+
+    // Never discard documents silently: commit pending changes before the
+    // writer is released and report any failure to the caller.
+    if wrapper.pending_changes {
+        match wrapper.writer.commit() {
+            Ok(_) => {}
+            Err(e) => {
+                *error_out = create_error_string(&format!(
+                    "Failed to commit pending changes while closing: {}",
+                    e
+                ));
+                return -1;
+            }
+        }
+    }
+
     // Drop happens automatically
     0
 }
@@ -1007,7 +1033,10 @@ pub unsafe extern "C" fn tantivy_index_add_doc(
 
     // Add document to writer
     match wrapper.writer.add_document(doc) {
-        Ok(_) => 0,
+        Ok(_) => {
+            wrapper.pending_changes = true;
+            0
+        }
         Err(e) => {
             *error_out = create_error_string(&format!("Failed to add document: {}", e));
             -1
@@ -1122,7 +1151,10 @@ pub unsafe extern "C" fn tantivy_index_add_docs_batch(
 
         // Add document to writer
         match wrapper.writer.add_document(doc) {
-            Ok(_) => added_count += 1,
+            Ok(_) => {
+                added_count += 1;
+                wrapper.pending_changes = true;
+            }
             Err(e) => {
                 *error_out =
                     create_error_string(&format!("Failed to add document {}: {}", added_count, e));
@@ -1174,6 +1206,7 @@ pub unsafe extern "C" fn tantivy_index_delete_doc(
     if let Ok(id_field) = wrapper.schema.get_field("id") {
         let term = tantivy::Term::from_field_text(id_field, &doc_id_str);
         wrapper.writer.delete_term(term);
+        wrapper.pending_changes = true;
         0
     } else {
         *error_out = create_error_string("ID field not found in schema");
@@ -1256,6 +1289,7 @@ pub unsafe extern "C" fn tantivy_index_delete_docs(
 
         let term = tantivy::Term::from_field_text(id_field, &doc_id_str);
         wrapper.writer.delete_term(term);
+        wrapper.pending_changes = true;
         deleted_count += 1;
     }
 
@@ -1648,6 +1682,7 @@ pub unsafe extern "C" fn tantivy_index_commit(
 
     match wrapper.writer.commit() {
         Ok(_) => {
+            wrapper.pending_changes = false;
             // Trigger reader reload
             let _ = wrapper.reader.reload();
             0
@@ -1690,7 +1725,10 @@ pub unsafe extern "C" fn tantivy_index_rollback(
     let wrapper = &mut *index;
 
     match wrapper.writer.rollback() {
-        Ok(_) => 0,
+        Ok(_) => {
+            wrapper.pending_changes = false;
+            0
+        }
         Err(e) => {
             *error_out = create_error_string(&format!("Rollback failed: {}", e));
             -1

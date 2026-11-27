@@ -272,6 +272,7 @@ match index.close {
 - The `Drop` trait attempts to close the index automatically if `close()` is not called
 - Automatic cleanup only logs errors to stderr, making them harder to detect
 - Explicit `close()` allows proper error handling and recovery
+- `close()` commits any pending (uncommitted) documents before releasing the index; a commit failure is returned as an error rather than silently discarding data
 - This is especially important in production environments where cleanup failures should be monitored
 
 If you prefer to panic on close errors (for quick scripts), use:

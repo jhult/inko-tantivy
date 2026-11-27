@@ -75,6 +75,10 @@ impl TantivyIndexLifecycle {
 
   # Close Tantivy index
   #
+  # Any pending (uncommitted) documents are committed before the index is
+  # released, and a commit failure is returned as an error. Call commit()
+  # explicitly when you want to handle commit errors at a known point.
+  #
   # It is recommended to call close() explicitly before the lifecycle
   # is dropped to ensure any errors are properly handled. If close()
   # is not called, Drop will attempt to close the index, but errors

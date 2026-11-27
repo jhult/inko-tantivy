@@ -174,6 +174,7 @@ impl Drop for TantivyIndexManager {
 **Drop Behavior:**
 
 - Drop attempts to close the index if not already closed via `close()` method
+- `close()` commits pending (uncommitted) documents before releasing the index; commit failures are reported as errors
 - If close fails, the error is logged to stderr (not to user-facing output)
 - This allows detection of close errors in logs without crashing or panicking
 - **Always call `close()` explicitly** for proper error handling in production code
