@@ -17,6 +17,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+
 jobs:
   security-audit:
     name: Rust Security Audit
@@ -51,9 +54,17 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-build-target-
 
+      - name: Cache cargo-audit binary
+        uses: actions/cache@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: /github/home/.cargo/bin/cargo-audit
+          key: ${{ runner.os }}-cargo-audit-v1
+
       - name: Install cargo-audit
         run: |
-          cargo install cargo-audit --locked
+          if ! command -v cargo-audit >/dev/null 2>&1; then
+            cargo install cargo-audit --locked
+          fi
 
       - name: Run cargo-audit
         working-directory: native/tantivy-c
@@ -134,8 +145,6 @@ jobs:
   build-native:
     name: Build Native Library (${{ matrix.artifact_name }})
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     container:
       image: ghcr.io/rust-cross/cargo-zigbuild@sha256:3abe26afb5537ea225c223c6790c1bf056271ef51ea52d2c4e343c569c8f129a
     strategy:
@@ -223,8 +232,13 @@ jobs:
           echo "CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-clang" >> "$GITHUB_ENV"
           echo "CXX_x86_64_pc_windows_gnu=x86_64-w64-mingw32-clang++" >> "$GITHUB_ENV"
 
-      - name: Install clippy
-        run: rustup component add clippy
+      - name: Install clippy and rustfmt
+        run: rustup component add clippy rustfmt
+
+      - name: Check Rust formatting
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        working-directory: native/tantivy-c
+        run: cargo fmt --check
 
       - name: Run cargo test
         if: matrix.target == 'x86_64-unknown-linux-gnu'
@@ -258,10 +272,24 @@ jobs:
           path: native/tantivy-c/release-files
           if-no-files-found: error
 
+  release:
+    name: Publish Release Assets
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: check-and-test-inko
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Native Libraries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "*_tantivy_c"
+          path: release-files
+          merge-multiple: true
+
       - name: Upload to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
-          files: native/tantivy-c/release-files/*
+          files: release-files/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
