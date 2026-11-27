@@ -37,7 +37,7 @@ use tantivy::{
     schema::IndexRecordOption,
     schema::*,
     tokenizer::RAW_TOKENIZER_NAME,
-    Index, IndexReader, IndexWriter, ReloadPolicy, Searcher,
+    DocAddress, Index, IndexReader, IndexWriter, ReloadPolicy, Searcher,
 };
 
 // C ABI struct layouts shared with build.rs (single source of truth).
@@ -838,6 +838,62 @@ unsafe fn free_boxed_slice<T>(ptr: *mut T, len: usize) {
     }
 
     drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len)));
+}
+
+// Resolve the first value of a text fast field for one hit without
+// decompressing the stored document.
+//
+// The ID field of new indexes is a raw fast field, so this reads the value from
+// the columnar store instead of the document store. That matters for wide
+// documents (a 10MB body) where `searcher.doc` would decompress the entire
+// document just to read the ID.
+//
+// `None` means the field is not available as a fast field (for example an index
+// created by an older version), and the caller should fall back to
+// `stored_field_first_str`.
+//
+// Columns are cached per segment: opening a column decodes its dictionary, and
+// a single page of results routinely touches thousands of hits from the same
+// segment. The cache is keyed by segment only, so each cache must be used for
+// exactly one `field_name`.
+fn fast_field_first_str(
+    searcher: &Searcher,
+    columns: &mut std::collections::HashMap<u32, Option<tantivy::columnar::StrColumn>>,
+    field_name: &str,
+    address: DocAddress,
+) -> Option<String> {
+    let column = columns
+        .entry(address.segment_ord)
+        .or_insert_with(|| {
+            searcher
+                .segment_reader(address.segment_ord)
+                .fast_fields()
+                .str(field_name)
+                .ok()
+                .flatten()
+        })
+        .as_ref()?;
+
+    let term_ord = column.term_ords(address.doc_id).next()?;
+    let mut value = String::new();
+
+    match column.ord_to_str(term_ord, &mut value) {
+        Ok(true) => Some(value),
+        _ => None,
+    }
+}
+
+// Read the first value of a text field for one hit from the stored document.
+//
+// Only used when the field is not available as a fast field.
+fn stored_field_first_str(
+    searcher: &Searcher,
+    field: Field,
+    address: DocAddress,
+) -> Option<String> {
+    let doc = searcher.doc::<tantivy::TantivyDocument>(address).ok()?;
+
+    doc.get_first(field)?.as_str().map(|value| value.to_string())
 }
 
 // Helper: Convert a Tantivy document to a JSON Value
@@ -1832,25 +1888,24 @@ pub unsafe extern "C" fn tantivy_index_search(
 
     // Resolve the ID field once instead of once per result.
     let id_field = wrapper.schema.get_field("id").ok();
+    let mut id_columns = std::collections::HashMap::new();
 
     // Collect results, skipping offset and taking limit
     let mut results = Vec::new();
     for (score, doc_address) in top_docs.iter().skip(offset).take(limit) {
-        if let Ok(retrieved_doc) = searcher.doc::<tantivy::TantivyDocument>(*doc_address) {
-            if let Some(id_field) = id_field {
-                if let Some(id_value) = retrieved_doc.get_first(id_field) {
-                    if let Some(id_str) = id_value.as_str() {
-                        let doc_id = id_str.to_string();
+        let Some(id_field) = id_field else { continue };
 
-                        let result = TantivyResult {
-                            doc_id: string_to_c_string(&doc_id),
-                            score: *score,
-                            highlight: std::ptr::null_mut(),
-                        };
-                        results.push(result);
-                    }
-                }
-            }
+        // Prefer the fast field; fall back to the stored document for indexes
+        // created before the ID field was made a fast field.
+        let doc_id = fast_field_first_str(&searcher, &mut id_columns, "id", *doc_address)
+            .or_else(|| stored_field_first_str(&searcher, id_field, *doc_address));
+
+        if let Some(doc_id) = doc_id {
+            results.push(TantivyResult {
+                doc_id: string_to_c_string(&doc_id),
+                score: *score,
+                highlight: std::ptr::null_mut(),
+            });
         }
     }
 
@@ -1942,21 +1997,21 @@ unsafe fn execute_query_search(
     };
 
     let id_field = wrapper.schema.get_field("id").ok();
+    let mut id_columns = std::collections::HashMap::new();
     let mut results = Vec::new();
 
     for (score, doc_address) in top_docs.iter().skip(offset).take(limit) {
-        if let Ok(retrieved_doc) = searcher.doc::<tantivy::TantivyDocument>(*doc_address) {
-            if let Some(id_field) = id_field {
-                if let Some(id_value) = retrieved_doc.get_first(id_field) {
-                    if let Some(id_str) = id_value.as_str() {
-                        results.push(TantivyResult {
-                            doc_id: string_to_c_string(id_str),
-                            score: *score,
-                            highlight: std::ptr::null_mut(),
-                        });
-                    }
-                }
-            }
+        let Some(id_field) = id_field else { continue };
+
+        let doc_id = fast_field_first_str(&searcher, &mut id_columns, "id", *doc_address)
+            .or_else(|| stored_field_first_str(&searcher, id_field, *doc_address));
+
+        if let Some(doc_id) = doc_id {
+            results.push(TantivyResult {
+                doc_id: string_to_c_string(&doc_id),
+                score: *score,
+                highlight: std::ptr::null_mut(),
+            });
         }
     }
 
@@ -2911,17 +2966,19 @@ pub unsafe extern "C" fn tantivy_autocomplete(
 
     let mut suggestions: std::collections::HashMap<String, f32> =
         std::collections::HashMap::with_capacity(limit);
+    let mut field_columns = std::collections::HashMap::new();
 
     for (score, doc_address) in top_docs.iter() {
-        if let Ok(retrieved_doc) = searcher.doc::<tantivy::TantivyDocument>(*doc_address) {
-            if let Some(field_value) = retrieved_doc.get_first(field_entry) {
-                if let Some(value) = field_value.as_str() {
-                    let suggestion = value.to_string();
-                    let current_score = *suggestions.get(&suggestion).unwrap_or(&0.0);
-                    if *score > current_score {
-                        suggestions.insert(suggestion, *score);
-                    }
-                }
+        // Read the field from the fast field instead of decompressing the
+        // stored document (with a fallback for older indexes).
+        let suggestion =
+            fast_field_first_str(&searcher, &mut field_columns, &field_str, *doc_address)
+                .or_else(|| stored_field_first_str(&searcher, field_entry, *doc_address));
+
+        if let Some(suggestion) = suggestion {
+            let current_score = *suggestions.get(&suggestion).unwrap_or(&0.0);
+            if *score > current_score {
+                suggestions.insert(suggestion, *score);
             }
         }
     }
@@ -3036,17 +3093,19 @@ pub unsafe extern "C" fn tantivy_did_you_mean(
 
     let mut suggestions: std::collections::HashMap<String, f32> =
         std::collections::HashMap::with_capacity(limit);
+    let mut field_columns = std::collections::HashMap::new();
 
     for (score, doc_address) in top_docs.iter() {
-        if let Ok(retrieved_doc) = searcher.doc::<tantivy::TantivyDocument>(*doc_address) {
-            if let Some(field_value) = retrieved_doc.get_first(field_entry) {
-                if let Some(value) = field_value.as_str() {
-                    let suggestion = value.to_string();
-                    let current_score = *suggestions.get(&suggestion).unwrap_or(&0.0);
-                    if *score > current_score {
-                        suggestions.insert(suggestion, *score);
-                    }
-                }
+        // Read the field from the fast field instead of decompressing the
+        // stored document (with a fallback for older indexes).
+        let suggestion =
+            fast_field_first_str(&searcher, &mut field_columns, &field_str, *doc_address)
+                .or_else(|| stored_field_first_str(&searcher, field_entry, *doc_address));
+
+        if let Some(suggestion) = suggestion {
+            let current_score = *suggestions.get(&suggestion).unwrap_or(&0.0);
+            if *score > current_score {
+                suggestions.insert(suggestion, *score);
             }
         }
     }
@@ -3462,6 +3521,67 @@ mod tests {
 
         let err = check_aggregation_doc_limit(MAX_AGGREGATION_DOCS + 1).unwrap_err();
         assert!(err.to_string().contains("exceeding the maximum"));
+    }
+
+    #[test]
+    fn test_fast_field_first_str_reads_value_without_stored_field() {
+        let mut builder = Schema::builder();
+        // Deliberately not stored: reading this value must use the fast field.
+        builder.add_text_field("id", text_field_options(false, false, STRING));
+        let schema = builder.build();
+        let index = Index::create_in_ram(schema.clone());
+        let mut writer = index.writer(50_000_000).unwrap();
+        let id = schema.get_field("id").unwrap();
+
+        let mut doc = tantivy::doc!();
+        doc.add_text(id, "doc-fast");
+        writer.add_document(doc).unwrap();
+        writer.commit().unwrap();
+
+        let reader = index.reader().unwrap();
+        let searcher = reader.searcher();
+        let top = searcher
+            .search(&tantivy::query::AllQuery, &TopDocs::with_limit(1).order_by_score())
+            .unwrap();
+        let address = top[0].1;
+
+        let mut columns = std::collections::HashMap::new();
+
+        assert_eq!(
+            fast_field_first_str(&searcher, &mut columns, "id", address).as_deref(),
+            Some("doc-fast")
+        );
+        // A field without a fast column must return None so callers can fall back.
+        let mut missing_columns = std::collections::HashMap::new();
+        assert!(fast_field_first_str(&searcher, &mut missing_columns, "missing", address).is_none());
+    }
+
+    #[test]
+    fn test_stored_field_first_str_fallback() {
+        let mut builder = Schema::builder();
+        // Stored only, with no fast field, mimicking an older index.
+        builder.add_text_field("id", STORED);
+        let schema = builder.build();
+        let index = Index::create_in_ram(schema.clone());
+        let mut writer = index.writer(50_000_000).unwrap();
+        let id = schema.get_field("id").unwrap();
+
+        let mut doc = tantivy::doc!();
+        doc.add_text(id, "doc-stored");
+        writer.add_document(doc).unwrap();
+        writer.commit().unwrap();
+
+        let reader = index.reader().unwrap();
+        let searcher = reader.searcher();
+        let top = searcher
+            .search(&tantivy::query::AllQuery, &TopDocs::with_limit(1).order_by_score())
+            .unwrap();
+        let address = top[0].1;
+
+        let mut columns = std::collections::HashMap::new();
+
+        assert!(fast_field_first_str(&searcher, &mut columns, "id", address).is_none());
+        assert_eq!(stored_field_first_str(&searcher, id, address).as_deref(), Some("doc-stored"));
     }
 
     #[test]
