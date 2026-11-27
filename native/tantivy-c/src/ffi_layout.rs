@@ -17,7 +17,8 @@ pub struct TantivyConfig {
     pub writer_memory_budget_bytes: usize,
     pub num_threads: usize,
     // JSON string defining schema fields. If NULL, uses default email schema.
-    // Format: {"fields": [{"name": "field_name", "type": "text|string|u64|i64|f64|bool", "indexed": true, "stored": true}], "default_search_fields": ["field1", "field2"]}
+    // Format: {"fields": [{"name": "field_name", "type": "text|string|u64|i64|f64|bool", "indexed": true, "stored": true, "fast": false}], "default_search_fields": ["field1", "field2"]}
+    // "fast" is optional: string/numeric fields default to true, text fields to false.
     pub schema_json: *const core::ffi::c_char,
 }
 

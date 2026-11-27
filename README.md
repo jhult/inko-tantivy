@@ -517,6 +517,27 @@ match TantivyConfig.new('/path/to/index') {
 - `f64` - Double-precision floats
 - `bool` - Boolean values
 
+**Fast fields (`fast`):**
+
+Each field accepts an optional `"fast": true` or `"fast": false` option.
+Fast fields keep an untokenized copy of the value in a columnar store, which
+speeds up terms aggregations and ID lookups but increases index size.
+
+- `string` and numeric fields default to `"fast": true`
+- `text` fields default to `"fast": false` because a raw copy of a large
+  full-text value (for example a 10MB body) would duplicate it in the index
+- Set `"fast": true` on a text field to enable fast terms aggregations on it
+
+The option only affects indexes created after the change. Existing indexes keep
+the schema stored on disk; to adopt the new layout, create a fresh index and
+reindex the documents.
+
+```json
+{"name": "category", "type": "string", "indexed": true, "stored": true}
+{"name": "body", "type": "text", "indexed": true, "stored": true}
+{"name": "body", "type": "text", "indexed": true, "stored": true, "fast": true}
+```
+
 **Schema Design Best Practices:**
 
 1. **Use text fields for full-text search**: Text fields are tokenized and support relevance scoring

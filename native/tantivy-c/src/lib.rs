@@ -177,16 +177,29 @@ struct FieldConfig {
     indexed: bool,
     #[serde(default = "default_true")]
     stored: bool,
+    // Store the value in the columnar fast-field store. Defaults to true for
+    // exact-match (string and numeric) fields and false for full-text fields,
+    // where a raw copy of the whole value would bloat the index.
+    #[serde(default)]
+    fast: Option<bool>,
 }
 
 fn default_true() -> bool {
     true
 }
 
-// Build text options with a raw fast field so terms aggregations can use the
-// efficient fast-field path. The fast-field tokenizer is independent from the
-// tokenizer used for the inverted index.
-fn text_field_options(indexed: bool, stored: bool, indexing: TextOptions) -> TextOptions {
+// Build text options. When `fast` is set, add a raw fast field so terms
+// aggregations can use the efficient fast-field path. The fast-field tokenizer
+// is independent from the tokenizer used for the inverted index.
+//
+// Full-text fields default to no fast field: the raw fast field would store a
+// second, untokenized copy of the entire value (a 10MB body, for example).
+fn text_field_options(
+    indexed: bool,
+    stored: bool,
+    indexing: TextOptions,
+    fast: bool,
+) -> TextOptions {
     let mut options = TextOptions::default();
 
     if stored {
@@ -197,10 +210,14 @@ fn text_field_options(indexed: bool, stored: bool, indexing: TextOptions) -> Tex
         options = options | indexing;
     }
 
-    options.set_fast(RAW_TOKENIZER_NAME)
+    if fast {
+        options.set_fast(RAW_TOKENIZER_NAME)
+    } else {
+        options
+    }
 }
 
-fn numeric_field_options(indexed: bool, stored: bool) -> NumericOptions {
+fn numeric_field_options(indexed: bool, stored: bool, fast: bool) -> NumericOptions {
     let mut options = NumericOptions::default();
 
     if indexed {
@@ -211,7 +228,11 @@ fn numeric_field_options(indexed: bool, stored: bool) -> NumericOptions {
         options = options.set_stored();
     }
 
-    options.set_fast()
+    if fast {
+        options.set_fast()
+    } else {
+        options
+    }
 }
 
 const MAX_SCHEMA_FIELDS: usize = 100;
@@ -297,33 +318,51 @@ fn build_schema_from_json(json_str: &str) -> Result<(Schema, Vec<String>), Strin
 
         match field.field_type.as_str() {
             "text" => {
+                // Full-text values are not duplicated into the fast-field
+                // store unless the schema explicitly opts in.
                 schema_builder.add_text_field(
                     &field.name,
-                    text_field_options(field.indexed, field.stored, TEXT),
+                    text_field_options(
+                        field.indexed,
+                        field.stored,
+                        TEXT,
+                        field.fast.unwrap_or(false),
+                    ),
                 );
             }
             "string" => {
                 schema_builder.add_text_field(
                     &field.name,
-                    text_field_options(field.indexed, field.stored, STRING),
+                    text_field_options(
+                        field.indexed,
+                        field.stored,
+                        STRING,
+                        field.fast.unwrap_or(true),
+                    ),
                 );
             }
             "u64" => {
-                schema_builder
-                    .add_u64_field(&field.name, numeric_field_options(field.indexed, field.stored));
+                schema_builder.add_u64_field(
+                    &field.name,
+                    numeric_field_options(field.indexed, field.stored, field.fast.unwrap_or(true)),
+                );
             }
             "i64" => {
-                schema_builder
-                    .add_i64_field(&field.name, numeric_field_options(field.indexed, field.stored));
+                schema_builder.add_i64_field(
+                    &field.name,
+                    numeric_field_options(field.indexed, field.stored, field.fast.unwrap_or(true)),
+                );
             }
             "f64" => {
-                schema_builder
-                    .add_f64_field(&field.name, numeric_field_options(field.indexed, field.stored));
+                schema_builder.add_f64_field(
+                    &field.name,
+                    numeric_field_options(field.indexed, field.stored, field.fast.unwrap_or(true)),
+                );
             }
             "bool" => {
                 schema_builder.add_bool_field(
                     &field.name,
-                    numeric_field_options(field.indexed, field.stored),
+                    numeric_field_options(field.indexed, field.stored, field.fast.unwrap_or(true)),
                 );
             }
             _ => {
@@ -359,9 +398,9 @@ fn build_schema_from_json(json_str: &str) -> Result<(Schema, Vec<String>), Strin
 fn email_schema() -> Schema {
     let mut schema_builder = Schema::builder();
 
-    let exact_text = || text_field_options(true, true, STRING);
-    let searchable_text = || text_field_options(true, true, TEXT);
-    let numeric = || numeric_field_options(true, true);
+    let exact_text = || text_field_options(true, true, STRING, true);
+    let searchable_text = || text_field_options(true, true, TEXT, false);
+    let numeric = || numeric_field_options(true, true, true);
 
     // Primary key and identification
     schema_builder.add_text_field("id", exact_text());
@@ -3556,7 +3595,7 @@ mod tests {
     fn test_fast_field_first_str_reads_value_without_stored_field() {
         let mut builder = Schema::builder();
         // Deliberately not stored: reading this value must use the fast field.
-        builder.add_text_field("id", text_field_options(false, false, STRING));
+        builder.add_text_field("id", text_field_options(false, false, STRING, true));
         let schema = builder.build();
         let index = Index::create_in_ram(schema.clone());
         let mut writer = index.writer(50_000_000).unwrap();
@@ -3802,6 +3841,56 @@ mod tests {
             map.get("score"),
             Some(&serde_json::Value::String("user-provided-score".to_string()))
         );
+    }
+
+    #[test]
+    fn test_schema_fast_field_defaults() {
+        let json = r#"{
+            "fields": [
+                {"name": "id", "type": "string"},
+                {"name": "body", "type": "text"},
+                {"name": "count", "type": "u64"},
+                {"name": "flag", "type": "bool"}
+            ]
+        }"#;
+        let (schema, _) = build_schema_from_json(json).unwrap();
+        let is_fast =
+            |name: &str| schema.get_field_entry(schema.get_field(name).unwrap()).is_fast();
+
+        assert!(is_fast("id"));
+        assert!(is_fast("count"));
+        assert!(is_fast("flag"));
+        assert!(!is_fast("body"));
+    }
+
+    #[test]
+    fn test_schema_fast_flag_overrides_defaults() {
+        let json = r#"{
+            "fields": [
+                {"name": "id", "type": "string", "fast": false},
+                {"name": "body", "type": "text", "fast": true},
+                {"name": "count", "type": "u64", "fast": false}
+            ]
+        }"#;
+        let (schema, _) = build_schema_from_json(json).unwrap();
+        let is_fast =
+            |name: &str| schema.get_field_entry(schema.get_field(name).unwrap()).is_fast();
+
+        assert!(!is_fast("id"));
+        assert!(is_fast("body"));
+        assert!(!is_fast("count"));
+    }
+
+    #[test]
+    fn test_email_schema_does_not_make_full_text_fields_fast() {
+        let schema = email_schema();
+        let is_fast =
+            |name: &str| schema.get_field_entry(schema.get_field(name).unwrap()).is_fast();
+
+        assert!(is_fast("id"));
+        assert!(is_fast("mailbox"));
+        assert!(!is_fast(DEFAULT_SEARCH_FIELD_SUBJECT));
+        assert!(!is_fast(DEFAULT_SEARCH_FIELD_BODY));
     }
 
     #[test]
