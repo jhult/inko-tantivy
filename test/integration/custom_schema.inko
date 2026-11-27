@@ -894,4 +894,73 @@ fn pub tests(t: mut Tests) {
       }
     },
   )
+
+  t.test(
+    'User field named score is preserved by get_doc and get_docs',
+    fn (t) {
+      let path = temp_index_path('custom-schema-score')
+      let schema_json = '{
+      "fields": [
+        {"name": "id", "type": "string", "indexed": true, "stored": true},
+        {"name": "score", "type": "string", "indexed": true, "stored": true}
+      ],
+      "default_search_fields": ["score"]
+    }'
+
+      let config = match TantivyConfig.new(path) {
+        case Ok(c) -> c
+        case Error(_) -> {
+          cleanup_test_index(path)
+
+          return
+        }
+      }
+
+      let config_with_schema = match config.with_schema_json(schema_json) {
+        case Ok(c) -> c
+        case Error(_) -> {
+          cleanup_test_index(path)
+
+          return
+        }
+      }
+      let mut manager = TantivyIndexManager.new(config_with_schema)
+
+      match manager.open {
+        case Ok(_) -> {
+          match manager.add_doc('scored-doc', [('score', 'user-value')]) {
+            case Ok(_) -> {}
+            case Error(_) -> t.true(false)
+          }
+
+          match manager.commit {
+            case Ok(_) -> {}
+            case Error(_) -> t.true(false)
+          }
+
+          match manager.get_doc('scored-doc') {
+            case Ok(doc) -> t.true(doc.contains?('"score":"user-value"'))
+            case Error(_) -> t.true(false)
+          }
+
+          match manager.get_docs(['scored-doc']) {
+            case Ok(docs) -> {
+              let found = match docs.get(0) {
+                case Ok(doc) -> doc.clone
+                case Error(_) -> ''
+              }
+
+              t.true(found.contains?('"score":"user-value"'))
+            }
+            case Error(_) -> t.true(false)
+          }
+        }
+        case Error(_) -> t.true(false)
+      }
+
+      let _ = manager.close
+
+      cleanup_test_index(path)
+    },
+  )
 }

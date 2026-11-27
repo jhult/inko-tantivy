@@ -614,11 +614,14 @@ unsafe fn free_boxed_slice<T>(ptr: *mut T, len: usize) {
 }
 
 // Helper: Convert a Tantivy document to a JSON Value
-// Extracts all stored fields and preserves their native types (numbers, strings, bools)
+//
+// Extracts all stored fields and preserves their native types (numbers, strings,
+// bools). Only document fields are emitted: relevance scores live on
+// TantivyResult and must not be mixed into the document map, otherwise they
+// would overwrite a user field named "score".
 fn document_to_json_map(
     doc: &tantivy::TantivyDocument,
     schema: &Schema,
-    score: Option<f32>,
 ) -> serde_json::Map<String, serde_json::Value> {
     let mut json_map = serde_json::Map::new();
 
@@ -663,16 +666,6 @@ fn document_to_json_map(
             _ => {
                 json_map.insert(field_name.to_string(), serde_json::Value::Array(values));
             }
-        }
-    }
-
-    // Add score if provided
-    if let Some(score_val) = score {
-        if let Some(score_num) = serde_json::Number::from_f64(score_val as f64) {
-            json_map.insert("score".to_string(), serde_json::Value::Number(score_num));
-        } else {
-            // Fallback for NaN/Infinity
-            json_map.insert("score".to_string(), serde_json::Value::String(score_val.to_string()));
         }
     }
 
@@ -1703,7 +1696,7 @@ pub unsafe extern "C" fn tantivy_index_count(
 // The caller is responsible for freeing the returned string using tantivy_string_free.
 //
 // # Example Output
-// {"id":"doc-123","subject":"Test","body":"Content","from":"alice@example.com","score":0.95}
+// {"id":"doc-123","subject":"Test","body":"Content","from":"alice@example.com"}
 #[no_mangle]
 pub unsafe extern "C" fn tantivy_index_get_doc(
     index: *mut TantivyIndexWrapper,
@@ -1755,10 +1748,10 @@ pub unsafe extern "C" fn tantivy_index_get_doc(
     };
 
     // Get the first (and only) result
-    for (score, doc_address) in top_docs.iter() {
+    for (_score, doc_address) in top_docs.iter() {
         if let Ok(retrieved_doc) = searcher.doc::<tantivy::TantivyDocument>(*doc_address) {
             // Convert document to JSON map
-            let json_map = document_to_json_map(&retrieved_doc, &wrapper.schema, Some(*score));
+            let json_map = document_to_json_map(&retrieved_doc, &wrapper.schema);
 
             // Convert to JSON string
             let json_str = match serde_json::to_string(&json_map) {
@@ -2033,7 +2026,7 @@ pub unsafe extern "C" fn tantivy_index_get_docs(
                     };
 
                     // Convert document to JSON map (without score)
-                    let json_map = document_to_json_map(&retrieved_doc, &wrapper.schema, None);
+                    let json_map = document_to_json_map(&retrieved_doc, &wrapper.schema);
 
                     if let Ok(json) = serde_json::to_string(&json_map) {
                         documents.insert(id_str.to_string(), json);
@@ -2859,10 +2852,28 @@ mod tests {
         doc.add_text(labels, "a");
         doc.add_text(labels, "b");
 
-        let map = document_to_json_map(&doc, &schema, None);
+        let map = document_to_json_map(&doc, &schema);
 
         assert_eq!(map.get("subject"), Some(&serde_json::Value::String("hello".to_string())));
         assert_eq!(map.get("labels"), Some(&serde_json::json!(["a", "b"])));
+    }
+
+    #[test]
+    fn test_document_to_json_map_does_not_overwrite_score_field() {
+        let mut builder = Schema::builder();
+        builder.add_text_field("score", STRING | STORED);
+        let schema = builder.build();
+        let score_field = schema.get_field("score").unwrap();
+
+        let mut doc = tantivy::doc!();
+        doc.add_text(score_field, "user-provided-score");
+
+        let map = document_to_json_map(&doc, &schema);
+
+        assert_eq!(
+            map.get("score"),
+            Some(&serde_json::Value::String("user-provided-score".to_string()))
+        );
     }
 
     #[test]
