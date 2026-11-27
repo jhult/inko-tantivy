@@ -138,6 +138,7 @@ fn resolve_default_search_fields(schema: &Schema, requested: &[String]) -> Vec<F
 
 // Schema configuration structures for JSON parsing
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SchemaConfig {
     fields: Vec<FieldConfig>,
     #[serde(default)]
@@ -145,6 +146,7 @@ struct SchemaConfig {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FieldConfig {
     name: String,
     #[serde(rename = "type")]
@@ -2711,5 +2713,23 @@ mod tests {
         let top = aggregate_terms_scan(&searcher, &tantivy::query::AllQuery, field, 1).unwrap();
 
         assert_eq!(top, vec![("red".to_string(), 15)]);
+    }
+
+    #[test]
+    fn test_schema_rejects_unknown_field_option() {
+        let json = r#"{"fields":[{"name":"title","type":"text","indxed":false}]}"#;
+        let err = build_schema_from_json(json).unwrap_err();
+
+        assert!(err.contains("unknown field"), "unexpected error: {err}");
+        assert!(err.contains("indxed"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn test_schema_rejects_unknown_top_level_key() {
+        let json = r#"{"feilds":[],"fields":[{"name":"id","type":"string"}]}"#;
+        let err = build_schema_from_json(json).unwrap_err();
+
+        assert!(err.contains("unknown field"), "unexpected error: {err}");
+        assert!(err.contains("feilds"), "unexpected error: {err}");
     }
 }
