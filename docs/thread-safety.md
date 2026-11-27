@@ -327,6 +327,11 @@ Match `num_threads` to your workload:
 - **Search-heavy**: 2-4 threads (parallel query execution)
 - **Mixed**: 4 threads (balanced)
 
+Tantivy splits `writer_memory_budget_bytes` evenly across the writer threads and
+requires at least 15MB per thread. For example, 4 writer threads need a writer
+budget of at least 60MB. Configurations below that are rejected by
+`with_writer_memory`, `with_threads`, and `open`.
+
 ### Batch Size for Indexing
 
 ```inko

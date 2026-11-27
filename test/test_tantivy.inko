@@ -74,7 +74,7 @@ fn pub tests(t: mut Tests) {
     match TantivyConfig.new('/tmp/tantivy-test') {
       case Error(_) -> t.true(false)
       case Ok(config) -> {
-        match config.with_writer_memory(25_000_000) {
+        match config.with_writer_memory(60_000_000) {
           case Error(_) -> t.true(false)
           case Ok(config) -> {
             match config.with_writer_memory(50_000_000_000) {
@@ -183,6 +183,22 @@ fn pub tests(t: mut Tests) {
         match config.with_threads(65) {
           case Ok(_) -> t.true(false)
           case Error(e) -> t.true(e.contains?('num_threads must be at most 64'))
+        }
+
+        # writer memory must leave at least 15MB per writer thread
+        match config.with_writer_memory(25_000_000) {
+          case Ok(_) -> t.true(false)
+          case Error(e) -> t.true(e.contains?('per writer thread'))
+        }
+
+        match config.with_threads(64) {
+          case Ok(_) -> t.true(false)
+          case Error(e) -> t.true(e.contains?('per writer thread'))
+        }
+
+        match TantivyConfig.validate_writer_threads(60_000_000, 4) {
+          case Ok(_) -> t.true(true)
+          case Error(_) -> t.true(false)
         }
       }
       case Error(_) -> t.true(false)

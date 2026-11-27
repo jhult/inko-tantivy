@@ -36,6 +36,18 @@ impl TantivyIndexLifecycle {
       case None -> {}
     }
 
+    # Revalidate the budget/thread combination: fields are public, so a caller
+    # can bypass the setters and hand Tantivy a configuration it always rejects.
+    match
+      TantivyConfig.validate_writer_threads(
+        @config.writer_memory_budget_bytes,
+        @config.num_threads,
+      )
+    {
+      case Ok(_) -> {}
+      case Error(e) -> return Result.Error(e)
+    }
+
     let (c_config, _buffers) = @config.to_c_struct
 
     let (_error_out_storage, error_out_ptr) = allocate_and_init_error

@@ -60,6 +60,10 @@ let pub DEFAULT_READER_MEMORY = 50_000_000 # 50MB
 let pub DEFAULT_WRITER_MEMORY = 100_000_000 # 100MB
 let pub DEFAULT_NUM_THREADS = 4
 
+# Tantivy splits the writer budget evenly across writer threads and rejects any
+# thread that receives less than 15MB (the memory arena minimum).
+let pub MIN_WRITER_MEMORY_PER_THREAD = 15_000_000
+
 # Tantivy index configuration
 #
 # Configures memory budgets and threading for the search index.
@@ -75,8 +79,9 @@ let pub DEFAULT_NUM_THREADS = 4
 #   - Default: 100MB (handles typical document batches)
 #   - Increase for: Large documents, high indexing throughput
 #   - Trade-off: More memory = faster indexing, larger in-memory buffer
-#   - The budget is split evenly across `num_threads`; each thread needs a
-#     reasonable minimum (Tantivy rejects budgets that are too small)
+#   - The budget is split evenly across `num_threads`; each thread needs at
+#     least 15MB (Tantivy rejects smaller memory arenas). Budgets that violate
+#     this are rejected before the index is opened.
 #
 # ## Threading
 # - `num_threads`: Parallel search/indexing threads
@@ -88,7 +93,8 @@ let pub DEFAULT_NUM_THREADS = 4
 # - Small indexes (<100MB): Default settings sufficient
 # - Medium indexes (100MB-1GB): Consider 2x memory budgets
 # - Large indexes (>1GB): 4-8x memory, match threads to CPU cores
-# - Memory-constrained: Reduce budgets to 25MB reader / 50MB writer
+# - Memory-constrained: 25MB reader / 60MB writer with 4 threads (keep at
+#   least 15MB of writer memory per thread)
 # - High throughput: Increase writer memory, add more threads
 type pub TantivyConfig {
   let pub @index_path: String
@@ -135,6 +141,11 @@ impl TantivyConfig {
     }
 
     match TantivyConfig.validate_num_threads(num_threads) {
+      case Ok(_) -> {}
+      case Error(e) -> return Result.Error(e)
+    }
+
+    match TantivyConfig.validate_writer_threads(writer_memory, num_threads) {
       case Ok(_) -> {}
       case Error(e) -> return Result.Error(e)
     }
@@ -307,6 +318,34 @@ impl TantivyConfig {
     Result.Ok(true)
   }
 
+  # Validate that every writer thread receives enough memory
+  #
+  # Tantivy divides the writer budget evenly across the writer threads and
+  # requires at least 15MB per thread. Validating the combination here catches
+  # configurations that each individual setter would accept.
+  fn pub static validate_writer_threads(
+    writer_memory: Int,
+    num_threads: Int,
+  ) -> Result[Bool, String] {
+    if num_threads < 1 { return Result.Error('num_threads must be at least 1') }
+
+    let per_thread = writer_memory / num_threads
+
+    if per_thread < MIN_WRITER_MEMORY_PER_THREAD {
+      let required = num_threads * MIN_WRITER_MEMORY_PER_THREAD
+
+      return Result.Error(
+        'writer_memory_budget_bytes (${writer_memory}) divided by num_threads '
+          + '(${num_threads}) leaves ${per_thread} bytes per thread; Tantivy '
+          + 'requires at least ${MIN_WRITER_MEMORY_PER_THREAD} bytes per writer '
+          + 'thread. Increase writer_memory_budget_bytes to at least '
+          + '${required} bytes, or reduce num_threads.',
+      )
+    }
+
+    Result.Ok(true)
+  }
+
   fn pub with_reader_memory(bytes: Int) -> Result[TantivyConfig, String] {
     match TantivyConfig.validate_reader_memory(bytes) {
       case Ok(_) -> {}
@@ -332,6 +371,11 @@ impl TantivyConfig {
       case Error(e) -> return Result.Error(e)
     }
 
+    match TantivyConfig.validate_writer_threads(bytes, @num_threads) {
+      case Ok(_) -> {}
+      case Error(e) -> return Result.Error(e)
+    }
+
     Result.Ok(
       TantivyConfig.updated(
         @index_path.clone,
@@ -347,6 +391,13 @@ impl TantivyConfig {
 
   fn pub with_threads(n: Int) -> Result[TantivyConfig, String] {
     match TantivyConfig.validate_num_threads(n) {
+      case Ok(_) -> {}
+      case Error(e) -> return Result.Error(e)
+    }
+
+    match
+      TantivyConfig.validate_writer_threads(@writer_memory_budget_bytes, n)
+    {
       case Ok(_) -> {}
       case Error(e) -> return Result.Error(e)
     }
