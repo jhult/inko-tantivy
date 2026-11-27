@@ -93,14 +93,21 @@ fn sanitize_error_message(msg: &str) -> String {
 
 **Testing:**
 
-Comprehensive tests verify sanitization behavior:
+Sanitization recognizes POSIX absolute paths (`/var/lib/index`), Windows
+drive paths (`C:\Users\alice\index`, `C:/Users/alice/index`), and UNC paths
+(`\\server\share\index`). A separator only starts a path when it begins a
+token, so text such as `HTTP/2` or `and/or` is preserved.
+
+Comprehensive unit tests verify sanitization behavior:
 - Simple paths: `/var/lib/index` → `<path>`
 - Multiple paths: All paths replaced with `<path>`
-- No path: Messages unchanged
+- Windows drive and UNC paths: replaced with `<path>`
+- Non-path slashes: `HTTP/2` and relative paths left unchanged
 - Empty paths: Single `/` character preserved
 - Special characters: Paths with quotes, colons, whitespace handled correctly
 
-See `native/tantivy-c/tests/error_sanitization.rs` for test details.
+The sanitization tests live alongside the implementation in the `tests` module
+of `native/tantivy-c/src/lib.rs`.
 
 ### Path Validation
 

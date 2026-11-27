@@ -497,46 +497,115 @@ fn add_field_to_doc(
     Ok(())
 }
 
-// Helper: Sanitize error messages to remove filesystem paths
-pub(crate) fn sanitize_error_message(msg: &str) -> String {
+// Helper: Sanitize error messages to remove filesystem paths.
+//
+// Recognizes POSIX absolute paths (`/var/lib/index`), Windows drive paths
+// (`C:\Users\alice\index`, `C:/Users/alice/index`) and UNC paths
+// (`\\server\share\dir`). A leading separator only starts a path when it
+// begins a token, so text such as `HTTP/2` or `and/or` is left untouched.
+fn sanitize_error_message(msg: &str) -> String {
     if !SANITIZE_ERRORS {
         return msg.to_string();
     }
 
-    // Replace absolute paths with generic placeholders to prevent leaking filesystem structure
-    let mut result = String::new();
-    let mut chars = msg.chars().peekable();
+    let chars: Vec<char> = msg.chars().collect();
+    let mut result = String::with_capacity(msg.len());
+    let mut i = 0;
 
-    while let Some(c) = chars.next() {
-        if c == '/' {
-            // Check if this looks like an absolute path (starts with / and has more chars)
-            let mut path_chars = String::from('/');
-            let mut found_path = false;
-
-            // Collect path until we hit whitespace, quotes, or end
-            while let Some(&next_c) = chars.peek() {
-                if next_c.is_whitespace() || next_c == '"' || next_c == '\'' || next_c == ':' {
-                    break;
-                }
-                // peek() confirmed Some above, so next() will also yield Some.
-                path_chars.push(chars.next().unwrap());
-                if path_chars.len() > 1 {
-                    found_path = true;
-                }
-            }
-
-            // If we found a path, replace it; otherwise keep the original /
-            if found_path {
+    while i < chars.len() {
+        if is_path_token_start(&chars, i) {
+            if let Some(end) = find_path_end(&chars, i) {
                 result.push_str("<path>");
-            } else {
-                result.push(c);
+                i = end;
+                continue;
             }
-        } else {
-            result.push(c);
         }
+
+        result.push(chars[i]);
+        i += 1;
     }
 
     result
+}
+
+// A path may only start at the beginning of the message or after a character
+// that cannot be part of a path token.
+fn is_path_token_start(chars: &[char], index: usize) -> bool {
+    if index == 0 {
+        return true;
+    }
+
+    matches!(chars[index - 1], c if c.is_whitespace())
+        || matches!(
+            chars[index - 1],
+            '"' | '\'' | '`' | '(' | '[' | '{' | '<' | '=' | ',' | ';' | ':'
+        )
+}
+
+// Stop scanning a path at characters that terminate a token in an error message.
+fn is_path_terminator(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | ',' | ';' | ':'
+        )
+}
+
+// Trim punctuation that is more likely to belong to the surrounding sentence
+// than to the path itself (for example the trailing dot in "at /tmp/index.").
+fn trim_path_token(chars: &[char]) -> &[char] {
+    let mut end = chars.len();
+    while end > 0 && matches!(chars[end - 1], '.' | ',' | ';' | ':' | '!' | '?') {
+        end -= 1;
+    }
+    &chars[..end]
+}
+
+// Returns the exclusive end index of the path starting at `start`, or `None`
+// when the token does not look like a filesystem path.
+fn find_path_end(chars: &[char], start: usize) -> Option<usize> {
+    let first = chars[start];
+
+    let (is_windows, is_unc) = if first == '/' {
+        (false, false)
+    } else if first == '\\' && chars.get(start + 1) == Some(&'\\') {
+        (true, true)
+    } else if first.is_ascii_alphabetic()
+        && chars.get(start + 1) == Some(&':')
+        && matches!(chars.get(start + 2), Some('\\') | Some('/'))
+    {
+        (true, false)
+    } else {
+        return None;
+    };
+
+    // The drive prefix (`C:`) contains a colon, which normally terminates a
+    // path token, so it must be skipped before scanning for terminators.
+    let mut end = if is_windows && !is_unc { start + 3 } else { start };
+    while end < chars.len() && !is_path_terminator(chars[end]) {
+        end += 1;
+    }
+
+    let token = trim_path_token(&chars[start..end]);
+    end = start + token.len();
+
+    let token_len = token.len();
+    let is_plausible = if is_unc {
+        // \\server\share
+        token_len > 2
+    } else if is_windows {
+        // C:\x
+        token_len > 3
+    } else {
+        // /x or /var/lib/index, but not a lone separator.
+        token_len > 1 && token.iter().skip(1).any(|&c| !c.is_whitespace())
+    };
+
+    if is_plausible {
+        Some(end)
+    } else {
+        None
+    }
 }
 
 // Compile-time flag for error sanitization
@@ -2641,6 +2710,64 @@ mod tests {
 
         #[cfg(not(debug_assertions))]
         assert_eq!(sanitized, "Error reading file at <path>");
+    }
+
+    #[test]
+    fn test_sanitize_error_message_windows_drive_path() {
+        let msg = "Error reading file at C:\\Users\\alice\\index\\meta.json";
+        let sanitized = sanitize_error_message(msg);
+
+        #[cfg(debug_assertions)]
+        assert_eq!(sanitized, "Error reading file at C:\\Users\\alice\\index\\meta.json");
+
+        #[cfg(not(debug_assertions))]
+        assert_eq!(sanitized, "Error reading file at <path>");
+    }
+
+    #[test]
+    fn test_sanitize_error_message_windows_forward_slash_path() {
+        let msg = "Cannot open C:/Users/alice/index";
+        let sanitized = sanitize_error_message(msg);
+
+        #[cfg(debug_assertions)]
+        assert_eq!(sanitized, "Cannot open C:/Users/alice/index");
+
+        #[cfg(not(debug_assertions))]
+        assert_eq!(sanitized, "Cannot open <path>");
+    }
+
+    #[test]
+    fn test_sanitize_error_message_unc_path() {
+        let msg = "Cannot open \\\\server\\share\\tantivy\\index";
+        let sanitized = sanitize_error_message(msg);
+
+        #[cfg(debug_assertions)]
+        assert_eq!(sanitized, "Cannot open \\\\server\\share\\tantivy\\index");
+
+        #[cfg(not(debug_assertions))]
+        assert_eq!(sanitized, "Cannot open <path>");
+    }
+
+    #[test]
+    fn test_sanitize_does_not_corrupt_non_path_slashes() {
+        assert_eq!(
+            sanitize_error_message("HTTP/2 error while streaming"),
+            "HTTP/2 error while streaming"
+        );
+        assert_eq!(sanitize_error_message("use and/or to combine"), "use and/or to combine");
+        assert_eq!(sanitize_error_message("C: is not a path"), "C: is not a path");
+    }
+
+    #[test]
+    fn test_sanitize_trailing_punctuation() {
+        let msg = "Failed at /var/lib/index.";
+        let sanitized = sanitize_error_message(msg);
+
+        #[cfg(debug_assertions)]
+        assert_eq!(sanitized, "Failed at /var/lib/index.");
+
+        #[cfg(not(debug_assertions))]
+        assert_eq!(sanitized, "Failed at <path>.");
     }
 
     #[test]
