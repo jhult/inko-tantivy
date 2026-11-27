@@ -68,6 +68,17 @@ const MAX_AGGREGATION_DOCS: usize = 1_000_000;
 const DOC_STORE_BLOCK_SIZE: usize = 16 * 1024;
 const DEFAULT_DOC_STORE_CACHE_BLOCKS: usize = 100;
 
+// Configuration bounds enforced by the FFI layer.
+//
+// The Inko bindings validate these before calling in, but `tantivy_index_open`
+// is a public C ABI: a direct C caller may bypass that validation, so the same
+// bounds are enforced here. Keep the values in sync with `src/tantivy/types.inko`.
+const MIN_WRITER_MEMORY_BUDGET: usize = 25_000_000; // 25MB
+const MAX_WRITER_MEMORY_BUDGET: usize = 50_000_000_000; // 50GB
+const MIN_WRITER_MEMORY_PER_THREAD: usize = 15_000_000; // 15MB
+const MAX_NUM_THREADS: usize = 64;
+const MAX_READER_MEMORY_BUDGET: usize = 10_000_000_000; // 10GB
+
 // Opaque pointer types for FFI
 // The `index` field is required for Tantivy operations but is accessed via the cached query_parser
 #[allow(dead_code)]
@@ -393,6 +404,58 @@ unsafe fn c_str_to_string(ptr: *const c_char) -> Result<String, &'static str> {
     } else {
         CStr::from_ptr(ptr).to_str().map(|s| s.to_string()).map_err(|_| "Invalid UTF-8 in C string")
     }
+}
+
+// Helper: Validate the configuration supplied to `tantivy_index_open`.
+//
+// `num_threads`, `writer_memory_budget_bytes`, and `reader_memory_budget_bytes`
+// arrive from the C caller and must not be trusted: an enormous thread count
+// causes a thread-spawn DoS, and a tiny writer budget makes Tantivy fail
+// mid-operation. Return a descriptive error instead.
+fn validate_open_config(
+    num_threads: usize,
+    writer_memory_budget: usize,
+    reader_memory_budget: usize,
+) -> Result<(), String> {
+    if num_threads < 1 || num_threads > MAX_NUM_THREADS {
+        return Err(format!(
+            "num_threads must be between 1 and {}, got {}",
+            MAX_NUM_THREADS, num_threads
+        ));
+    }
+
+    if writer_memory_budget < MIN_WRITER_MEMORY_BUDGET
+        || writer_memory_budget > MAX_WRITER_MEMORY_BUDGET
+    {
+        return Err(format!(
+            "writer_memory_budget_bytes must be between {} and {} bytes, got {}",
+            MIN_WRITER_MEMORY_BUDGET, MAX_WRITER_MEMORY_BUDGET, writer_memory_budget
+        ));
+    }
+
+    // Tantivy splits the writer budget evenly across the writer threads and
+    // requires at least 15MB per thread.
+    let per_thread = writer_memory_budget / num_threads;
+
+    if per_thread < MIN_WRITER_MEMORY_PER_THREAD {
+        return Err(format!(
+            "writer_memory_budget_bytes ({}) divided by num_threads ({}) leaves {} bytes per thread; at least {} bytes per writer thread are required. Increase the budget to at least {} bytes or reduce num_threads",
+            writer_memory_budget,
+            num_threads,
+            per_thread,
+            MIN_WRITER_MEMORY_PER_THREAD,
+            num_threads.saturating_mul(MIN_WRITER_MEMORY_PER_THREAD)
+        ));
+    }
+
+    if reader_memory_budget > MAX_READER_MEMORY_BUDGET {
+        return Err(format!(
+            "reader_memory_budget_bytes must be at most {} bytes, got {}",
+            MAX_READER_MEMORY_BUDGET, reader_memory_budget
+        ));
+    }
+
+    Ok(())
 }
 
 // Helper: Validate a document ID before indexing it
@@ -922,6 +985,17 @@ pub unsafe extern "C" fn tantivy_index_open(
 
     let cfg = &*config;
 
+    // Validate caller-supplied resource limits before doing any work. The Inko
+    // bindings do this too, but the FFI is a public C ABI.
+    if let Err(e) = validate_open_config(
+        cfg.num_threads,
+        cfg.writer_memory_budget_bytes,
+        cfg.reader_memory_budget_bytes,
+    ) {
+        *error_out = create_error_string(&e);
+        return std::ptr::null_mut();
+    }
+
     let index_path = match c_str_to_string(cfg.index_path) {
         Ok(path) => path,
         Err(_) => {
@@ -1014,7 +1088,8 @@ pub unsafe extern "C" fn tantivy_index_open(
 
     // Create the writer using the configured thread count and memory budget.
     // `writer_with_num_threads` splits the budget evenly across threads.
-    let num_threads = cfg.num_threads.max(1);
+    // `num_threads` was validated above.
+    let num_threads = cfg.num_threads;
     let writer = match index.writer_with_num_threads(num_threads, cfg.writer_memory_budget_bytes) {
         Ok(w) => w,
         Err(e) => {
@@ -3193,6 +3268,39 @@ mod tests {
 
         #[cfg(not(debug_assertions))]
         assert_eq!(sanitized, "Error at <path>");
+    }
+
+    #[test]
+    fn test_validate_open_config_accepts_defaults() {
+        assert!(validate_open_config(4, 100_000_000, 50_000_000).is_ok());
+        assert!(validate_open_config(1, MIN_WRITER_MEMORY_BUDGET, 0).is_ok());
+        assert!(validate_open_config(
+            MAX_NUM_THREADS,
+            MAX_NUM_THREADS * MIN_WRITER_MEMORY_PER_THREAD,
+            MAX_READER_MEMORY_BUDGET
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn test_validate_open_config_rejects_bad_thread_counts() {
+        assert!(validate_open_config(0, 100_000_000, 50_000_000).is_err());
+        assert!(validate_open_config(MAX_NUM_THREADS + 1, 100_000_000, 50_000_000).is_err());
+    }
+
+    #[test]
+    fn test_validate_open_config_rejects_bad_writer_budget() {
+        // Below the absolute minimum.
+        assert!(validate_open_config(1, MIN_WRITER_MEMORY_BUDGET - 1, 50_000_000).is_err());
+        // Above the absolute maximum.
+        assert!(validate_open_config(1, MAX_WRITER_MEMORY_BUDGET + 1, 50_000_000).is_err());
+        // Meets the absolute minimum but leaves too little per thread.
+        assert!(validate_open_config(8, MIN_WRITER_MEMORY_BUDGET, 50_000_000).is_err());
+    }
+
+    #[test]
+    fn test_validate_open_config_rejects_huge_reader_budget() {
+        assert!(validate_open_config(4, 100_000_000, MAX_READER_MEMORY_BUDGET + 1).is_err());
     }
 
     #[test]
