@@ -96,11 +96,12 @@ Error messages are sanitized differently based on build mode:
 - Paths replaced with `<path>` placeholder
 - Prevents path disclosure in production environments
 
-**Debug logging (enabled by default):**
-- Full error messages logged to stderr with `[TANTIVY_ERROR]` prefix
-- Captured in CI logs and development environment
-- Not shown to end users in production
-- Can be suppressed by setting `TANTIVY_LOG_ERRORS=0` (e.g. during tests)
+**Debug logging (debug builds: enabled by default; release builds: opt-in):**
+- Error messages logged to stderr with `[TANTIVY_ERROR]` prefix
+- Enable in release builds with `TANTIVY_LOG_ERRORS=1`; suppress in any build
+  with `TANTIVY_LOG_ERRORS=0`
+- Field values in error messages are truncated to 64 characters and logged
+  lines are capped at 4KB to avoid leaking document content or flooding logs
 
 **Example:**
 

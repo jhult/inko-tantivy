@@ -30,7 +30,29 @@ Fixed buffer sizes prevent buffer overflow attacks:
 | `TANTIVY_JSON_BUFFER_SIZE` | 1MB | Document JSON parsing |
 | `TANTIVY_STRING_FIELD_BUFFER_SIZE` | 4KB | Individual string field values |
 | `TANTIVY_ERROR_BUFFER_SIZE` | 1KB | Error message generation |
-| `TANTIVY_LOG_ERRORS` | (unset) | Set to `0` to suppress `[TANTIVY_ERROR]` stderr logging |
+| `TANTIVY_LOG_ERRORS` | (unset) | Opt-in to `[TANTIVY_ERROR]` stderr logging. Release builds: set to `1` (or any value other than `0`) to enable. Debug builds: set to `0` to disable. |
+
+### Error Logging
+
+Error and warning messages may contain caller data (field values, query
+fragments), so `[TANTIVY_ERROR]` logging is **disabled by default in release
+builds**. It remains enabled by default in debug builds and can be controlled
+either way with `TANTIVY_LOG_ERRORS`:
+
+```bash
+TANTIVY_LOG_ERRORS=1 ./your-app   # enable logging (release builds)
+TANTIVY_LOG_ERRORS=0 ./your-app   # disable logging (any build)
+```
+
+Additional safeguards:
+
+- Field values embedded in type-parse errors are truncated to 64 characters
+  and annotated with the total byte length, so a 10MB value cannot be echoed
+  into an error message or log line.
+- Every logged error message is truncated to 4KB, preventing log-flooding
+  attacks from oversized inputs.
+- Query parse error details are truncated to 256 characters; the FFI layer
+  never adds the full query text to an error message.
 
 ### Error Message Sanitization
 

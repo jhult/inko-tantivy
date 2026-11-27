@@ -515,7 +515,9 @@ fn add_field_to_doc(
             Err(_) => {
                 return Err(format!(
                     "{}field '{}' expects u64 but value '{}' is not a valid unsigned integer",
-                    doc_prefix, key, value
+                    doc_prefix,
+                    key,
+                    redact_value(value)
                 ));
             }
         },
@@ -524,7 +526,9 @@ fn add_field_to_doc(
             Err(_) => {
                 return Err(format!(
                     "{}field '{}' expects i64 but value '{}' is not a valid signed integer",
-                    doc_prefix, key, value
+                    doc_prefix,
+                    key,
+                    redact_value(value)
                 ));
             }
         },
@@ -533,7 +537,9 @@ fn add_field_to_doc(
             Err(_) => {
                 return Err(format!(
                     "{}field '{}' expects f64 but value '{}' is not a valid floating point number",
-                    doc_prefix, key, value
+                    doc_prefix,
+                    key,
+                    redact_value(value)
                 ));
             }
         },
@@ -543,7 +549,9 @@ fn add_field_to_doc(
             _ => {
                 return Err(format!(
                     "{}field '{}' expects bool (true/false) but value '{}' is not a valid boolean",
-                    doc_prefix, key, value
+                    doc_prefix,
+                    key,
+                    redact_value(value)
                 ));
             }
         },
@@ -680,19 +688,78 @@ pub(crate) const SANITIZE_ERRORS: bool = false;
 #[cfg(not(debug_assertions))]
 pub(crate) const SANITIZE_ERRORS: bool = true;
 
-// Helper: Check if error logging is enabled via environment variable
-// Set TANTIVY_LOG_ERRORS=0 to suppress [TANTIVY_ERROR] stderr output (e.g. during tests)
-// Default is enabled (any value other than "0", or unset)
+// Maximum number of bytes of any single error message written to stderr.
+// Prevents a single oversized field value or malformed query from flooding
+// application logs.
+const MAX_LOGGED_ERROR_LENGTH: usize = 4096;
+
+// Maximum number of characters of a field value embedded in an error message.
+// The raw value can be up to MAX_FIELD_VALUE_LENGTH (10MB); echoing it into an
+// error (and therefore into logs) would leak document content and enable log
+// flooding.
+const MAX_VALUE_IN_ERROR_MESSAGE: usize = 64;
+
+// Helper: Check if error logging is enabled.
+//
+// Error messages can embed caller data (field values, query fragments), so
+// logging is opt-in in release builds: set TANTIVY_LOG_ERRORS=1 to enable it.
+// Debug builds log by default, and TANTIVY_LOG_ERRORS=0 disables logging in
+// either profile.
 fn error_logging_enabled() -> bool {
-    std::env::var("TANTIVY_LOG_ERRORS").as_deref() != Ok("0")
+    match std::env::var("TANTIVY_LOG_ERRORS") {
+        Ok(value) => value != "0",
+        Err(_) => cfg!(debug_assertions),
+    }
+}
+
+// Maximum number of characters of a parser error detail included in an error
+// message. Parser errors may quote part of the query.
+const MAX_PARSER_ERROR_DETAIL: usize = 256;
+
+// Helper: Truncate a value for safe inclusion in an error message.
+//
+// Values up to `max_chars` characters are returned unchanged; longer values are
+// cut off with an ellipsis and their byte length so callers can still debug
+// type mismatches without leaking the whole document.
+fn truncate_for_message(value: &str, max_chars: usize) -> String {
+    let mut chars = value.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+
+    if chars.next().is_some() {
+        format!("{}... ({} bytes total)", prefix, value.len())
+    } else {
+        prefix
+    }
+}
+
+// Helper: Truncate a field value for safe inclusion in an error message.
+fn redact_value(value: &str) -> String {
+    truncate_for_message(value, MAX_VALUE_IN_ERROR_MESSAGE)
+}
+
+// Helper: Truncate an error message before logging it, without splitting a
+// UTF-8 code point.
+fn truncate_for_log(msg: &str) -> String {
+    if msg.len() <= MAX_LOGGED_ERROR_LENGTH {
+        return msg.to_string();
+    }
+
+    let end = msg
+        .char_indices()
+        .take_while(|(index, _)| *index < MAX_LOGGED_ERROR_LENGTH)
+        .last()
+        .map(|(index, ch)| index + ch.len_utf8())
+        .unwrap_or(0);
+
+    format!("{}... [truncated, {} bytes total]", &msg[..end], msg.len())
 }
 
 // Helper: Create error message C string with fallback
 pub(crate) fn create_error_string(msg: &str) -> *mut c_char {
-    // Log full error to stderr for debugging (captured in logs/CI)
-    // Can be suppressed by setting TANTIVY_LOG_ERRORS=0
+    // Log full error to stderr for debugging (captured in logs/CI).
+    // Disabled by default in release builds; see error_logging_enabled.
     if error_logging_enabled() {
-        eprintln!("[TANTIVY_ERROR] {}", msg);
+        eprintln!("[TANTIVY_ERROR] {}", truncate_for_log(msg));
     }
 
     // Sanitize for user-facing messages in release builds
@@ -735,7 +802,10 @@ fn parse_query_or_error(
         return Ok(parsed_query);
     }
 
-    let mut message = format!("Invalid query: {}", errors[0]);
+    let mut message = format!(
+        "Invalid query: {}",
+        truncate_for_message(&errors[0].to_string(), MAX_PARSER_ERROR_DETAIL)
+    );
     if errors.len() > 1 {
         message.push_str(&format!(" ({} more parse errors)", errors.len() - 1));
     }
@@ -3301,6 +3371,57 @@ mod tests {
     #[test]
     fn test_validate_open_config_rejects_huge_reader_budget() {
         assert!(validate_open_config(4, 100_000_000, MAX_READER_MEMORY_BUDGET + 1).is_err());
+    }
+
+    #[test]
+    fn test_redact_value_keeps_short_values() {
+        assert_eq!(redact_value("42"), "42");
+        assert_eq!(redact_value(""), "");
+    }
+
+    #[test]
+    fn test_redact_value_truncates_long_values() {
+        let long = "secret-document-body ".repeat(100);
+        let redacted = redact_value(&long);
+
+        assert!(!redacted.contains(&long));
+        assert!(redacted.contains("..."));
+        assert!(redacted.contains(&format!("{} bytes total", long.len())));
+        assert!(redacted.chars().count() < 100);
+    }
+
+    #[test]
+    fn test_redact_value_does_not_split_utf8() {
+        let value = "é".repeat(MAX_VALUE_IN_ERROR_MESSAGE + 5);
+        let redacted = redact_value(&value);
+
+        assert!(redacted.starts_with(&"é".repeat(MAX_VALUE_IN_ERROR_MESSAGE)));
+    }
+
+    #[test]
+    fn test_truncate_for_log_bounds_message() {
+        assert_eq!(truncate_for_log("short"), "short");
+
+        let long = "x".repeat(MAX_LOGGED_ERROR_LENGTH + 100);
+        let logged = truncate_for_log(&long);
+
+        assert!(logged.len() <= MAX_LOGGED_ERROR_LENGTH + 64);
+        assert!(logged.ends_with("bytes total]"));
+    }
+
+    #[test]
+    fn test_add_field_to_doc_truncates_value_in_error() {
+        let mut builder = Schema::builder();
+        builder.add_u64_field("count", INDEXED | STORED);
+        let schema = builder.build();
+        let mut doc = tantivy::doc!();
+        let long_value = "x".repeat(10_000);
+
+        let err = add_field_to_doc(&mut doc, &schema, "count", &long_value, None).unwrap_err();
+
+        assert!(!err.contains(&long_value));
+        assert!(err.contains("..."));
+        assert!(err.len() < 256, "unexpected error length: {}", err.len());
     }
 
     #[test]

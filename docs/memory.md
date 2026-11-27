@@ -249,7 +249,7 @@ All buffers have size limits to prevent DoS attacks:
 | `TANTIVY_JSON_BUFFER_SIZE` | 1MB | Document JSON |
 | `TANTIVY_STRING_FIELD_BUFFER_SIZE` | 4KB | Individual string fields |
 | `TANTIVY_ERROR_BUFFER_SIZE` | 1KB | Error messages |
-| `TANTIVY_LOG_ERRORS` | (unset) | Set to `0` to suppress `[TANTIVY_ERROR]` stderr logging |
+| `TANTIVY_LOG_ERRORS` | (unset) | Opt-in to `[TANTIVY_ERROR]` stderr logging in release builds (set to `1`); set to `0` to suppress it in any build |
 
 ### Resource Limits
 
