@@ -857,6 +857,186 @@ fn pub tests(t: mut Tests) {
     cleanup_test_index(path)
   })
 
+  # The builder's prefix query must actually match by prefix at search time.
+  t.test('Prefix queries match partial terms', fn (t) {
+    let path = temp_index_path('search-prefix')
+    let config = match TantivyConfig.new(path) {
+      case Ok(c) -> c
+      case Error(_) -> {
+        cleanup_test_index(path)
+        return
+      }
+    }
+    let manager = TantivyIndexManager.new(config)
+
+    match manager.open {
+      case Ok(_) -> {}
+      case Error(_) -> {
+        t.true(false)
+
+        let _ = manager.close
+
+        cleanup_test_index(path)
+        return
+      }
+    }
+
+    let docs = [
+      ('prefix-hello', [('subject', 'hello world'), ('body', 'greeting')]),
+      ('prefix-help', [('subject', 'help me'), ('body', 'request')]),
+      ('prefix-other', [('subject', 'unrelated'), ('body', 'other')]),
+    ]
+
+    for (doc_id, fields) in docs {
+      match manager.add_doc(doc_id, fields) {
+        case Ok(_) -> {}
+        case Error(_) -> {
+          t.true(false)
+
+          let _ = manager.close
+
+          cleanup_test_index(path)
+          return
+        }
+      }
+    }
+
+    match manager.commit {
+      case Ok(_) -> {}
+      case Error(_) -> {
+        t.true(false)
+
+        let _ = manager.close
+
+        cleanup_test_index(path)
+        return
+      }
+    }
+
+    match manager.search_prefix('subject', 'hel', limit: 10, offset: 0) {
+      case Ok(results) -> {
+        t.equal(results.size, 2)
+
+        let mut found_hello = false
+        let mut found_help = false
+
+        for result in results.iter {
+          found_hello = found_hello or result.doc_id == 'prefix-hello'
+          found_help = found_help or result.doc_id == 'prefix-help'
+        }
+
+        t.true(found_hello)
+        t.true(found_help)
+      }
+      case Error(_) -> t.true(false)
+    }
+
+    # The prefix must be anchored: "ello" does not match "hello".
+    match manager.search_prefix('subject', 'ello', limit: 10, offset: 0) {
+      case Ok(results) -> t.equal(results.size, 0)
+      case Error(_) -> t.true(false)
+    }
+
+    let _ = manager.close
+
+    cleanup_test_index(path)
+  })
+
+  # Fuzzy search must match terms within the edit distance, not require an
+  # exact phrase.
+  t.test('Fuzzy search matches near terms', fn (t) {
+    let path = temp_index_path('search-fuzzy')
+    let config = match TantivyConfig.new(path) {
+      case Ok(c) -> c
+      case Error(_) -> {
+        cleanup_test_index(path)
+        return
+      }
+    }
+    let manager = TantivyIndexManager.new(config)
+
+    match manager.open {
+      case Ok(_) -> {}
+      case Error(_) -> {
+        t.true(false)
+
+        let _ = manager.close
+
+        cleanup_test_index(path)
+        return
+      }
+    }
+
+    match
+      manager.add_doc(
+        'fuzzy-hello',
+        [('subject', 'hello'), ('body', 'greeting')],
+      )
+    {
+      case Ok(_) -> {}
+      case Error(_) -> {
+        t.true(false)
+
+        let _ = manager.close
+
+        cleanup_test_index(path)
+        return
+      }
+    }
+
+    match
+      manager.add_doc(
+        'fuzzy-other',
+        [('subject', 'unrelated'), ('body', 'other')],
+      )
+    {
+      case Ok(_) -> {}
+      case Error(_) -> {
+        t.true(false)
+
+        let _ = manager.close
+
+        cleanup_test_index(path)
+        return
+      }
+    }
+
+    match manager.commit {
+      case Ok(_) -> {}
+      case Error(_) -> {
+        t.true(false)
+
+        let _ = manager.close
+
+        cleanup_test_index(path)
+        return
+      }
+    }
+
+    match manager.search_fuzzy('subject', 'helo', 1, limit: 10, offset: 0) {
+      case Ok(results) -> {
+        t.equal(results.size, 1)
+        t.equal(results.get(0).or_panic.doc_id, 'fuzzy-hello')
+      }
+      case Error(_) -> t.true(false)
+    }
+
+    match manager.search_fuzzy('subject', 'hello', 0, limit: 10, offset: 0) {
+      case Ok(results) -> t.equal(results.size, 1)
+      case Error(_) -> t.true(false)
+    }
+
+    # A term outside the edit distance must not match.
+    match manager.search_fuzzy('subject', 'xyz', 1, limit: 10, offset: 0) {
+      case Ok(results) -> t.equal(results.size, 0)
+      case Error(_) -> t.true(false)
+    }
+
+    let _ = manager.close
+
+    cleanup_test_index(path)
+  })
+
   # Scores are f32 values widened to Float; they must remain usable for ranking.
   t.test('Search results are ordered by descending score', fn (t) {
     let path = temp_index_path('search-score-order')

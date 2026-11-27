@@ -1684,6 +1684,288 @@ pub unsafe extern "C" fn tantivy_index_search(
     0
 }
 
+// Normalize a term for a field: tokenized text fields store lowercase terms,
+// while string fields are indexed with the raw tokenizer.
+fn normalize_field_term(wrapper: &TantivyIndexWrapper, field: Field, value: &str) -> String {
+    match wrapper.schema.get_field_entry(field).field_type() {
+        FieldType::Str(options) => {
+            let is_raw = options
+                .get_indexing_options()
+                .map(|indexing| indexing.tokenizer() == RAW_TOKENIZER_NAME)
+                .unwrap_or(true);
+
+            if is_raw {
+                value.to_string()
+            } else {
+                value.to_lowercase()
+            }
+        }
+        _ => value.to_string(),
+    }
+}
+
+// Execute a pre-built query and write paginated results to the FFI outputs.
+//
+// # Safety
+// `results_out`, `num_results_out`, and `error_out` must be valid pointers.
+unsafe fn execute_query_search(
+    wrapper: &TantivyIndexWrapper,
+    query: &dyn tantivy::query::Query,
+    limit: usize,
+    offset: usize,
+    results_out: *mut *mut TantivyResult,
+    num_results_out: *mut size_t,
+    error_out: *mut *mut c_char,
+) -> c_int {
+    if results_out.is_null() || num_results_out.is_null() {
+        *error_out = create_error_string("results_out or num_results_out is null");
+        return -1;
+    }
+
+    if limit > MAX_SEARCH_LIMIT {
+        *error_out = create_error_string(&format!(
+            "Search limit too large: {} exceeds maximum of {}",
+            limit, MAX_SEARCH_LIMIT
+        ));
+        return -1;
+    }
+
+    if limit == 0 {
+        *results_out = std::ptr::null_mut();
+        *num_results_out = 0;
+        return 0;
+    }
+
+    let total = match offset.checked_add(limit) {
+        Some(t) => t,
+        None => {
+            *error_out = create_error_string("Offset + limit overflow");
+            return -1;
+        }
+    };
+
+    if total > MAX_SEARCH_LIMIT {
+        *error_out = create_error_string(&format!(
+            "Total results too large: {} exceeds maximum of {}",
+            total, MAX_SEARCH_LIMIT
+        ));
+        return -1;
+    }
+
+    let searcher = wrapper.reader.searcher();
+    let top_docs = match searcher.search(query, &TopDocs::with_limit(total).order_by_score()) {
+        Ok(docs) => docs,
+        Err(e) => {
+            *error_out = create_error_string(&format!("Search failed: {}", e));
+            return -1;
+        }
+    };
+
+    let id_field = wrapper.schema.get_field("id").ok();
+    let mut results = Vec::new();
+
+    for (score, doc_address) in top_docs.iter().skip(offset).take(limit) {
+        if let Ok(retrieved_doc) = searcher.doc::<tantivy::TantivyDocument>(*doc_address) {
+            if let Some(id_field) = id_field {
+                if let Some(id_value) = retrieved_doc.get_first(id_field) {
+                    if let Some(id_str) = id_value.as_str() {
+                        results.push(TantivyResult {
+                            doc_id: string_to_c_string(id_str),
+                            score: *score,
+                            highlight: std::ptr::null_mut(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let (results_ptr, results_len) = vec_into_raw_parts(results);
+
+    *results_out = results_ptr;
+    *num_results_out = results_len;
+
+    0
+}
+
+// Prefix search: matches documents whose field contains a term starting with
+// `prefix`. Built directly as a PhrasePrefixQuery because the query parser has
+// no wildcard support.
+//
+// # Safety
+// The caller must ensure `index`, the string pointers, and the output pointers
+// are valid for the duration of the call. See tantivy_index_search for details.
+#[no_mangle]
+pub unsafe extern "C" fn tantivy_index_search_prefix(
+    index: *mut TantivyIndexWrapper,
+    field: *const c_char,
+    prefix: *const c_char,
+    limit: size_t,
+    offset: size_t,
+    results_out: *mut *mut TantivyResult,
+    num_results_out: *mut size_t,
+    error_out: *mut *mut c_char,
+) -> c_int {
+    if error_out.is_null() {
+        eprintln!("[TANTIVY_FFI] error_out is NULL in tantivy_index_search_prefix");
+        return -1;
+    }
+
+    if index.is_null() {
+        *error_out = create_error_string("Index is null");
+        return -1;
+    }
+
+    let wrapper = &*index;
+
+    let field_str = match c_str_to_string(field) {
+        Ok(f) => f,
+        Err(_) => {
+            *error_out = create_error_string("Invalid field name");
+            return -1;
+        }
+    };
+
+    let field_entry = match wrapper.schema.get_field(&field_str) {
+        Ok(f) => f,
+        Err(e) => {
+            *error_out = create_error_string(&format!("Field not found: {}", e));
+            return -1;
+        }
+    };
+
+    if !matches!(wrapper.schema.get_field_entry(field_entry).field_type(), FieldType::Str(_)) {
+        *error_out = create_error_string("Prefix search requires a text or string field");
+        return -1;
+    }
+
+    let prefix_str = match c_str_to_string(prefix) {
+        Ok(p) => p,
+        Err(_) => {
+            *error_out = create_error_string("Invalid prefix string");
+            return -1;
+        }
+    };
+
+    if prefix_str.len() > MAX_QUERY_LENGTH {
+        *error_out = create_error_string(&format!(
+            "Prefix too long: {} bytes exceeds maximum of {} bytes",
+            prefix_str.len(),
+            MAX_QUERY_LENGTH
+        ));
+        return -1;
+    }
+
+    let normalized = normalize_field_term(wrapper, field_entry, &prefix_str);
+    let mut prefix_query =
+        PhrasePrefixQuery::new(vec![tantivy::Term::from_field_text(field_entry, &normalized)]);
+    let max_expansions = (limit.min(MAX_SEARCH_LIMIT) as u32).saturating_mul(10).clamp(50, 10_000);
+    prefix_query.set_max_expansions(max_expansions);
+
+    execute_query_search(
+        wrapper,
+        &prefix_query,
+        limit,
+        offset,
+        results_out,
+        num_results_out,
+        error_out,
+    )
+}
+
+// Fuzzy search: matches documents containing a term within `distance` edits of
+// `term`. Built directly as a FuzzyTermQuery because the query parser has no
+// fuzzy term syntax.
+//
+// # Safety
+// The caller must ensure `index`, the string pointers, and the output pointers
+// are valid for the duration of the call. See tantivy_index_search for details.
+#[no_mangle]
+pub unsafe extern "C" fn tantivy_index_search_fuzzy(
+    index: *mut TantivyIndexWrapper,
+    field: *const c_char,
+    term: *const c_char,
+    distance: c_int,
+    limit: size_t,
+    offset: size_t,
+    results_out: *mut *mut TantivyResult,
+    num_results_out: *mut size_t,
+    error_out: *mut *mut c_char,
+) -> c_int {
+    if error_out.is_null() {
+        eprintln!("[TANTIVY_FFI] error_out is NULL in tantivy_index_search_fuzzy");
+        return -1;
+    }
+
+    if index.is_null() {
+        *error_out = create_error_string("Index is null");
+        return -1;
+    }
+
+    let wrapper = &*index;
+
+    // Fuzzy queries are expensive; reject large edit distances.
+    if !(0..=2).contains(&distance) {
+        *error_out = create_error_string(&format!(
+            "Invalid distance: {} (must be between 0 and 2)",
+            distance
+        ));
+        return -1;
+    }
+
+    let field_str = match c_str_to_string(field) {
+        Ok(f) => f,
+        Err(_) => {
+            *error_out = create_error_string("Invalid field name");
+            return -1;
+        }
+    };
+
+    let field_entry = match wrapper.schema.get_field(&field_str) {
+        Ok(f) => f,
+        Err(e) => {
+            *error_out = create_error_string(&format!("Field not found: {}", e));
+            return -1;
+        }
+    };
+
+    if !matches!(wrapper.schema.get_field_entry(field_entry).field_type(), FieldType::Str(_)) {
+        *error_out = create_error_string("Fuzzy search requires a text or string field");
+        return -1;
+    }
+
+    let term_str = match c_str_to_string(term) {
+        Ok(t) => t,
+        Err(_) => {
+            *error_out = create_error_string("Invalid term string");
+            return -1;
+        }
+    };
+
+    if term_str.len() > MAX_QUERY_LENGTH {
+        *error_out = create_error_string(&format!(
+            "Term too long: {} bytes exceeds maximum of {} bytes",
+            term_str.len(),
+            MAX_QUERY_LENGTH
+        ));
+        return -1;
+    }
+
+    let normalized = normalize_field_term(wrapper, field_entry, &term_str);
+    let fuzzy_term = tantivy::Term::from_field_text(field_entry, &normalized);
+    let fuzzy_query = tantivy::query::FuzzyTermQuery::new(fuzzy_term, distance as u8, true);
+
+    execute_query_search(
+        wrapper,
+        &fuzzy_query,
+        limit,
+        offset,
+        results_out,
+        num_results_out,
+        error_out,
+    )
+}
+
 // Count the documents matching a query
 //
 // Returns the exact number of matching documents, independent of any

@@ -285,26 +285,6 @@ fn pub tests(t: mut Tests) {
     t.true(query.contains?('NOT status:deleted'))
   })
 
-  t.test('TantivyQueryBuilder with prefix query', fn (t) {
-    let builder = TantivyQueryBuilder.new
-
-    builder.prefix('subject', 'test')
-
-    let query = builder.build
-
-    t.true(query.contains?('subject:"test*"'))
-  })
-
-  t.test('TantivyQueryBuilder with fuzzy query', fn (t) {
-    let builder = TantivyQueryBuilder.new
-
-    builder.fuzzy('subject', 'test', 1)
-
-    let query = builder.build
-
-    t.true(query.contains?('subject:"test"~1'))
-  })
-
   t.test('TantivyQueryBuilder combined', fn (t) {
     let builder = TantivyQueryBuilder.new
 

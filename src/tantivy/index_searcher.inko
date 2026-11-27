@@ -22,8 +22,8 @@ import tantivy.ffi (
   tantivy_aggregate_terms, tantivy_aggregation_results_free,
   tantivy_autocomplete, tantivy_did_you_mean, tantivy_docs_array_free,
   tantivy_index_count, tantivy_index_get_doc, tantivy_index_get_docs,
-  tantivy_index_search, tantivy_result_free, tantivy_string_free,
-  tantivy_suggestions_free,
+  tantivy_index_search, tantivy_index_search_fuzzy, tantivy_index_search_prefix,
+  tantivy_result_free, tantivy_string_free, tantivy_suggestions_free,
 )
 import tantivy.marshal (
   allocate_and_init_error, c_array_element_ptr, c_pointer_to_string_checked,
@@ -74,6 +74,53 @@ fn parse_suggestions(
 }
 
 # Search the index
+# Parse a C array of TantivyResult structs into Inko values and free it.
+fn parse_results(
+  results_out_ptr: Pointer[Uint8],
+  num_results_out_ptr: Pointer[Uint8],
+  string_buffer_size: Int,
+) -> Array[TantivyResult] {
+  let results_ptr_addr = read_usize(results_out_ptr)
+  let num_results = read_usize(num_results_out_ptr)
+
+  let mut results = []
+
+  if results_ptr_addr != 0 and num_results > 0 {
+    let results_ptr = results_ptr_addr as Pointer[Uint8]
+
+    let mut i = 0
+
+    while i < num_results {
+      let base_ptr = c_array_element_ptr(results_ptr, i, RESULT_SIZE)
+
+      let doc_id = read_string_field(
+        base_ptr,
+        RESULT_OFFSET_DOC_ID,
+        string_buffer_size,
+      )
+      let score_ptr = pointer_offset(base_ptr, RESULT_OFFSET_SCORE)
+        as Pointer[Float32]
+      let score = score_ptr.0 as Float
+      let highlight = read_optional_string_field(
+        base_ptr,
+        RESULT_OFFSET_HIGHLIGHT,
+        string_buffer_size,
+      )
+
+      results.push(
+        TantivyResult(doc_id: doc_id, score: score, highlight: highlight),
+      )
+
+      i = i + 1
+    }
+
+    # Free results array (also frees individual strings)
+    tantivy_result_free(results_ptr, num_results as Int64)
+  }
+
+  results
+}
+
 fn pub search(
   idx: Pointer[Uint8],
   string_buffer_size: Int,
@@ -148,46 +195,162 @@ fn pub search(
     )
   }
 
-  # Parse results from C array
-  let results_ptr_addr = read_usize(results_out_ptr)
-  let num_results = read_usize(num_results_out_ptr)
+  Result.Ok(
+    parse_results(results_out_ptr, num_results_out_ptr, string_buffer_size),
+  )
+}
 
-  let mut results = []
-
-  if results_ptr_addr != 0 and num_results > 0 {
-    let results_ptr = results_ptr_addr as Pointer[Uint8]
-
-    let mut i = 0
-
-    while i < num_results {
-      let base_ptr = c_array_element_ptr(results_ptr, i, RESULT_SIZE)
-
-      let doc_id = read_string_field(
-        base_ptr,
-        RESULT_OFFSET_DOC_ID,
-        string_buffer_size,
-      )
-      let score_ptr = pointer_offset(base_ptr, RESULT_OFFSET_SCORE)
-        as Pointer[Float32]
-      let score = score_ptr.0 as Float
-      let highlight = read_optional_string_field(
-        base_ptr,
-        RESULT_OFFSET_HIGHLIGHT,
-        string_buffer_size,
-      )
-
-      results.push(
-        TantivyResult(doc_id: doc_id, score: score, highlight: highlight),
-      )
-
-      i = i + 1
-    }
-
-    # Free results array (also frees individual strings)
-    tantivy_result_free(results_ptr, num_results as Int64)
+# Search for documents whose field contains a term starting with `prefix`.
+#
+# Tantivy's query parser has no wildcard support, so the prefix is matched with
+# a PhrasePrefixQuery built in Rust instead of a query string.
+fn pub search_prefix(
+  idx: Pointer[Uint8],
+  string_buffer_size: Int,
+  field: String,
+  prefix: String,
+  limit: Int,
+  offset: Int,
+) -> Result[Array[TantivyResult], String] {
+  match validate_field_name(field) {
+    case Ok(_) -> {}
+    case Error(e) -> return Result.Error('Invalid field: ${e}')
   }
 
-  Result.Ok(results)
+  match validate_query(prefix) {
+    case Ok(_) -> {}
+    case Error(e) -> return Result.Error('Invalid prefix: ${e}')
+  }
+
+  match validate_limit(limit) {
+    case Ok(_) -> {}
+    case Error(e) -> return Result.Error('Invalid limit: ${e}')
+  }
+
+  match validate_offset(offset) {
+    case Ok(_) -> {}
+    case Error(e) -> return Result.Error('Invalid offset: ${e}')
+  }
+
+  if (offset + limit) > MAX_SEARCH_LIMIT {
+    return Result.Error('Offset + limit exceeds maximum of ${MAX_SEARCH_LIMIT}')
+  }
+
+  let field_buf = string_to_c_buffer(field)
+  let prefix_buf = string_to_c_buffer(prefix)
+  let results_out_storage = ByteArray.filled(with: 0, times: 8)
+  let num_results_out_storage = ByteArray.filled(with: 0, times: 8)
+  let (_error_out_storage, error_out_ptr) = allocate_and_init_error
+
+  let results_out_ptr = results_out_storage.pointer
+  let num_results_out_ptr = num_results_out_storage.pointer
+
+  write_usize(results_out_ptr, 0)
+  write_usize(num_results_out_ptr, 0)
+
+  let result = tantivy_index_search_prefix(
+    idx,
+    field_buf.pointer,
+    prefix_buf.pointer,
+    limit as Int64,
+    offset as Int64,
+    results_out_ptr,
+    num_results_out_ptr as Pointer[Uint64],
+    error_out_ptr,
+  )
+
+  match check_ffi_error(error_out_ptr) {
+    case Error(e) -> return Result.Error(e)
+    case Ok(_) -> {}
+  }
+
+  if (result as Int) != 0 {
+    return Result.Error('Prefix search failed for field "${field}"')
+  }
+
+  Result.Ok(
+    parse_results(results_out_ptr, num_results_out_ptr, string_buffer_size),
+  )
+}
+
+# Search for documents containing a term within `distance` edits of `term`.
+#
+# The query parser has no fuzzy term syntax, so this uses a FuzzyTermQuery
+# built in Rust.
+fn pub search_fuzzy(
+  idx: Pointer[Uint8],
+  string_buffer_size: Int,
+  field: String,
+  term: String,
+  distance: Int,
+  limit: Int,
+  offset: Int,
+) -> Result[Array[TantivyResult], String] {
+  match validate_field_name(field) {
+    case Ok(_) -> {}
+    case Error(e) -> return Result.Error('Invalid field: ${e}')
+  }
+
+  match validate_query(term) {
+    case Ok(_) -> {}
+    case Error(e) -> return Result.Error('Invalid term: ${e}')
+  }
+
+  match validate_distance(distance) {
+    case Ok(_) -> {}
+    case Error(e) -> return Result.Error('Invalid distance: ${e}')
+  }
+
+  match validate_limit(limit) {
+    case Ok(_) -> {}
+    case Error(e) -> return Result.Error('Invalid limit: ${e}')
+  }
+
+  match validate_offset(offset) {
+    case Ok(_) -> {}
+    case Error(e) -> return Result.Error('Invalid offset: ${e}')
+  }
+
+  if (offset + limit) > MAX_SEARCH_LIMIT {
+    return Result.Error('Offset + limit exceeds maximum of ${MAX_SEARCH_LIMIT}')
+  }
+
+  let field_buf = string_to_c_buffer(field)
+  let term_buf = string_to_c_buffer(term)
+  let results_out_storage = ByteArray.filled(with: 0, times: 8)
+  let num_results_out_storage = ByteArray.filled(with: 0, times: 8)
+  let (_error_out_storage, error_out_ptr) = allocate_and_init_error
+
+  let results_out_ptr = results_out_storage.pointer
+  let num_results_out_ptr = num_results_out_storage.pointer
+
+  write_usize(results_out_ptr, 0)
+  write_usize(num_results_out_ptr, 0)
+
+  let result = tantivy_index_search_fuzzy(
+    idx,
+    field_buf.pointer,
+    term_buf.pointer,
+    distance as Int32,
+    limit as Int64,
+    offset as Int64,
+    results_out_ptr,
+    num_results_out_ptr as Pointer[Uint64],
+    error_out_ptr,
+  )
+
+  match check_ffi_error(error_out_ptr) {
+    case Error(e) -> return Result.Error(e)
+    case Ok(_) -> {}
+  }
+
+  if (result as Int) != 0 {
+    return Result.Error('Fuzzy search failed for field "${field}"')
+  }
+
+  Result.Ok(
+    parse_results(results_out_ptr, num_results_out_ptr, string_buffer_size),
+  )
 }
 
 # Count the documents matching a query

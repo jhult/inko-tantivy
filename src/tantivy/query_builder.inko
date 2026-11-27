@@ -58,20 +58,6 @@ impl TantivyQueryBuilder {
 
     join_strings(@query_parts, ' AND ')
   }
-
-  # Add a prefix query (for autocomplete)
-  fn pub mut prefix(field: String, prefix: String) {
-    @query_parts.push(
-      '${escape_query_string(field)}:"${escape_query_string(prefix)}*"',
-    )
-  }
-
-  # Add a fuzzy query (for did-you-mean)
-  fn pub mut fuzzy(field: String, term: String, distance: Int) {
-    @query_parts.push(
-      '${escape_query_string(field)}:"${escape_query_string(term)}"~${distance}',
-    )
-  }
 }
 
 # Helper: Escape special characters in Tantivy query strings

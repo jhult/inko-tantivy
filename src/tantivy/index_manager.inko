@@ -159,6 +159,49 @@ impl TantivyIndexManager {
     }
   }
 
+  # Search for documents whose field contains a term starting with `prefix`
+  fn pub mut search_prefix(
+    field: String,
+    prefix: String,
+    limit: Int,
+    offset: Int,
+  ) -> Result[Array[TantivyResult], String] {
+    match @lifecycle.index_ptr {
+      case Some(idx) -> {
+        let sbs = @lifecycle.config.string_buffer_size
+
+        index_searcher.search_prefix(idx, sbs, field, prefix, limit, offset)
+      }
+      case None -> Result.Error('Index is not open')
+    }
+  }
+
+  # Search for documents containing a term within `distance` edits of `term`
+  fn pub mut search_fuzzy(
+    field: String,
+    term: String,
+    distance: Int,
+    limit: Int,
+    offset: Int,
+  ) -> Result[Array[TantivyResult], String] {
+    match @lifecycle.index_ptr {
+      case Some(idx) -> {
+        let sbs = @lifecycle.config.string_buffer_size
+
+        index_searcher.search_fuzzy(
+          idx,
+          sbs,
+          field,
+          term,
+          distance,
+          limit,
+          offset,
+        )
+      }
+      case None -> Result.Error('Index is not open')
+    }
+  }
+
   # Count the documents matching a query
   #
   # The result is the exact number of matches, independent of any pagination
