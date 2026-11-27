@@ -14,6 +14,12 @@
 // 4. Commit changes with tantivy_index_commit
 // 5. Close with tantivy_index_close
 
+// Panic safety: every exported function wraps its body in `catch_ffi_panic`.
+// Unwinding out of an `extern "C"` function aborts the process (Rust 1.71+), so
+// panics are converted to `*error_out` values instead. This relies on the
+// crate being built with the default `panic = "unwind"` strategy; with
+// `panic = "abort"` panics still abort, but that is a build-wide choice.
+//
 // All extern "C" functions in this FFI layer are inherently unsafe due to
 // raw pointer handling. Each function includes detailed # Safety and
 // # Memory Ownership documentation. The clippy warning is suppressed to
@@ -823,6 +829,52 @@ pub(crate) fn create_error_string(msg: &str) -> *mut c_char {
     }
 }
 
+// Extract a human-readable message from a panic payload.
+fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(message) = payload.downcast_ref::<&'static str>() {
+        (*message).to_string()
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        "unknown panic".to_string()
+    }
+}
+
+// Run `body` and convert any panic into an error string.
+//
+// Since Rust 1.71 unwinding out of an `extern "C"` function aborts the
+// process, so every exported entry point routes its body through this helper.
+// The panic payload becomes `*error_out` (when non-NULL), and `fallback` is
+// returned to the C caller. `fallback` must be the error value for the calling
+// function (a null pointer or `-1`).
+//
+// # Safety
+// `error_out`, when non-NULL, must point to valid writable storage.
+unsafe fn catch_ffi_panic<T>(
+    error_out: *mut *mut c_char,
+    fallback: T,
+    body: impl FnOnce() -> T,
+) -> T {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
+        Ok(value) => value,
+        Err(payload) => {
+            let message = panic_payload_message(payload.as_ref());
+
+            if error_logging_enabled() {
+                eprintln!("[TANTIVY_ERROR] panic at FFI boundary: {}", truncate_for_log(&message));
+            }
+
+            if error_out.is_null() {
+                eprintln!("[TANTIVY_FFI] panic at FFI boundary with NULL error_out");
+            } else {
+                *error_out = create_error_string(&format!("Internal error: {message}"));
+            }
+
+            fallback
+        }
+    }
+}
+
 // Helper: Parse a user query and surface any parse errors to the caller.
 //
 // Tantivy's lenient parser returns a best-effort query plus a list of errors
@@ -1149,6 +1201,15 @@ pub unsafe extern "C" fn tantivy_index_open(
     config: *const TantivyConfig,
     error_out: *mut *mut c_char,
 ) -> *mut TantivyIndexWrapper {
+    catch_ffi_panic(error_out, std::ptr::null_mut(), || unsafe {
+        tantivy_index_open_inner(config, error_out)
+    })
+}
+
+unsafe fn tantivy_index_open_inner(
+    config: *const TantivyConfig,
+    error_out: *mut *mut c_char,
+) -> *mut TantivyIndexWrapper {
     if error_out.is_null() {
         eprintln!("[TANTIVY_FFI] error_out is NULL in tantivy_index_open");
         return std::ptr::null_mut();
@@ -1323,6 +1384,13 @@ pub unsafe extern "C" fn tantivy_index_close(
     index: *mut TantivyIndexWrapper,
     error_out: *mut *mut c_char,
 ) -> c_int {
+    catch_ffi_panic(error_out, -1, || unsafe { tantivy_index_close_inner(index, error_out) })
+}
+
+unsafe fn tantivy_index_close_inner(
+    index: *mut TantivyIndexWrapper,
+    error_out: *mut *mut c_char,
+) -> c_int {
     if error_out.is_null() {
         eprintln!("[TANTIVY_FFI] error_out is NULL in tantivy_index_close");
         return -1;
@@ -1370,6 +1438,18 @@ pub unsafe extern "C" fn tantivy_index_close(
 // - `num_fields` doesn't match actual array length
 #[no_mangle]
 pub unsafe extern "C" fn tantivy_index_add_doc(
+    index: *mut TantivyIndexWrapper,
+    doc_id: *const c_char,
+    fields: *const DocField,
+    num_fields: size_t,
+    error_out: *mut *mut c_char,
+) -> c_int {
+    catch_ffi_panic(error_out, -1, || unsafe {
+        tantivy_index_add_doc_inner(index, doc_id, fields, num_fields, error_out)
+    })
+}
+
+unsafe fn tantivy_index_add_doc_inner(
     index: *mut TantivyIndexWrapper,
     doc_id: *const c_char,
     fields: *const DocField,
@@ -1500,6 +1580,17 @@ pub unsafe extern "C" fn tantivy_index_add_doc(
 // - Document or field pointers are invalid
 #[no_mangle]
 pub unsafe extern "C" fn tantivy_index_add_docs_batch(
+    index: *mut TantivyIndexWrapper,
+    documents: *const BatchDocument,
+    num_docs: size_t,
+    error_out: *mut *mut c_char,
+) -> c_int {
+    catch_ffi_panic(error_out, -1, || unsafe {
+        tantivy_index_add_docs_batch_inner(index, documents, num_docs, error_out)
+    })
+}
+
+unsafe fn tantivy_index_add_docs_batch_inner(
     index: *mut TantivyIndexWrapper,
     documents: *const BatchDocument,
     num_docs: size_t,
@@ -1673,6 +1764,16 @@ pub unsafe extern "C" fn tantivy_index_delete_doc(
     doc_id: *const c_char,
     error_out: *mut *mut c_char,
 ) -> c_int {
+    catch_ffi_panic(error_out, -1, || unsafe {
+        tantivy_index_delete_doc_inner(index, doc_id, error_out)
+    })
+}
+
+unsafe fn tantivy_index_delete_doc_inner(
+    index: *mut TantivyIndexWrapper,
+    doc_id: *const c_char,
+    error_out: *mut *mut c_char,
+) -> c_int {
     if error_out.is_null() {
         eprintln!("[TANTIVY_FFI] error_out is NULL in tantivy_index_delete_doc");
         return -1;
@@ -1719,6 +1820,17 @@ pub unsafe extern "C" fn tantivy_index_delete_doc(
 // tantivy_index_delete_doc for each document.
 #[no_mangle]
 pub unsafe extern "C" fn tantivy_index_delete_docs(
+    index: *mut TantivyIndexWrapper,
+    doc_ids: *const *const c_char,
+    num_ids: usize,
+    error_out: *mut *mut c_char,
+) -> c_int {
+    catch_ffi_panic(error_out, -1, || unsafe {
+        tantivy_index_delete_docs_inner(index, doc_ids, num_ids, error_out)
+    })
+}
+
+unsafe fn tantivy_index_delete_docs_inner(
     index: *mut TantivyIndexWrapper,
     doc_ids: *const *const c_char,
     num_ids: usize,
@@ -1823,6 +1935,28 @@ pub unsafe extern "C" fn tantivy_index_delete_docs(
 // 3. Call tantivy_result_free(results_out, num_results_out) to free memory
 #[no_mangle]
 pub unsafe extern "C" fn tantivy_index_search(
+    index: *mut TantivyIndexWrapper,
+    query: *const c_char,
+    limit: size_t,
+    offset: size_t,
+    results_out: *mut *mut TantivyResult,
+    num_results_out: *mut size_t,
+    error_out: *mut *mut c_char,
+) -> c_int {
+    catch_ffi_panic(error_out, -1, || unsafe {
+        tantivy_index_search_inner(
+            index,
+            query,
+            limit,
+            offset,
+            results_out,
+            num_results_out,
+            error_out,
+        )
+    })
+}
+
+unsafe fn tantivy_index_search_inner(
     index: *mut TantivyIndexWrapper,
     query: *const c_char,
     limit: size_t,
@@ -2081,6 +2215,30 @@ pub unsafe extern "C" fn tantivy_index_search_prefix(
     num_results_out: *mut size_t,
     error_out: *mut *mut c_char,
 ) -> c_int {
+    catch_ffi_panic(error_out, -1, || unsafe {
+        tantivy_index_search_prefix_inner(
+            index,
+            field,
+            prefix,
+            limit,
+            offset,
+            results_out,
+            num_results_out,
+            error_out,
+        )
+    })
+}
+
+unsafe fn tantivy_index_search_prefix_inner(
+    index: *mut TantivyIndexWrapper,
+    field: *const c_char,
+    prefix: *const c_char,
+    limit: size_t,
+    offset: size_t,
+    results_out: *mut *mut TantivyResult,
+    num_results_out: *mut size_t,
+    error_out: *mut *mut c_char,
+) -> c_int {
     if error_out.is_null() {
         eprintln!("[TANTIVY_FFI] error_out is NULL in tantivy_index_search_prefix");
         return -1;
@@ -2157,6 +2315,32 @@ pub unsafe extern "C" fn tantivy_index_search_prefix(
 // are valid for the duration of the call. See tantivy_index_search for details.
 #[no_mangle]
 pub unsafe extern "C" fn tantivy_index_search_fuzzy(
+    index: *mut TantivyIndexWrapper,
+    field: *const c_char,
+    term: *const c_char,
+    distance: c_int,
+    limit: size_t,
+    offset: size_t,
+    results_out: *mut *mut TantivyResult,
+    num_results_out: *mut size_t,
+    error_out: *mut *mut c_char,
+) -> c_int {
+    catch_ffi_panic(error_out, -1, || unsafe {
+        tantivy_index_search_fuzzy_inner(
+            index,
+            field,
+            term,
+            distance,
+            limit,
+            offset,
+            results_out,
+            num_results_out,
+            error_out,
+        )
+    })
+}
+
+unsafe fn tantivy_index_search_fuzzy_inner(
     index: *mut TantivyIndexWrapper,
     field: *const c_char,
     term: *const c_char,
@@ -2269,6 +2453,17 @@ pub unsafe extern "C" fn tantivy_index_count(
     count_out: *mut size_t,
     error_out: *mut *mut c_char,
 ) -> c_int {
+    catch_ffi_panic(error_out, -1, || unsafe {
+        tantivy_index_count_inner(index, query, count_out, error_out)
+    })
+}
+
+unsafe fn tantivy_index_count_inner(
+    index: *mut TantivyIndexWrapper,
+    query: *const c_char,
+    count_out: *mut size_t,
+    error_out: *mut *mut c_char,
+) -> c_int {
     if error_out.is_null() {
         eprintln!("[TANTIVY_FFI] error_out is NULL in tantivy_index_count");
         return -1;
@@ -2350,6 +2545,16 @@ pub unsafe extern "C" fn tantivy_index_count(
 // {"id":"doc-123","subject":"Test","body":"Content","from":"alice@example.com"}
 #[no_mangle]
 pub unsafe extern "C" fn tantivy_index_get_doc(
+    index: *mut TantivyIndexWrapper,
+    doc_id: *const c_char,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
+    catch_ffi_panic(error_out, std::ptr::null_mut(), || unsafe {
+        tantivy_index_get_doc_inner(index, doc_id, error_out)
+    })
+}
+
+unsafe fn tantivy_index_get_doc_inner(
     index: *mut TantivyIndexWrapper,
     doc_id: *const c_char,
     error_out: *mut *mut c_char,
@@ -2439,6 +2644,13 @@ pub unsafe extern "C" fn tantivy_index_commit(
     index: *mut TantivyIndexWrapper,
     error_out: *mut *mut c_char,
 ) -> c_int {
+    catch_ffi_panic(error_out, -1, || unsafe { tantivy_index_commit_inner(index, error_out) })
+}
+
+unsafe fn tantivy_index_commit_inner(
+    index: *mut TantivyIndexWrapper,
+    error_out: *mut *mut c_char,
+) -> c_int {
     if error_out.is_null() {
         eprintln!("[TANTIVY_FFI] error_out is NULL in tantivy_index_commit");
         return -1;
@@ -2480,6 +2692,13 @@ pub unsafe extern "C" fn tantivy_index_commit(
 // - Allocates: error_out on error (owned by caller, must free with tantivy_error_free)
 #[no_mangle]
 pub unsafe extern "C" fn tantivy_index_rollback(
+    index: *mut TantivyIndexWrapper,
+    error_out: *mut *mut c_char,
+) -> c_int {
+    catch_ffi_panic(error_out, -1, || unsafe { tantivy_index_rollback_inner(index, error_out) })
+}
+
+unsafe fn tantivy_index_rollback_inner(
     index: *mut TantivyIndexWrapper,
     error_out: *mut *mut c_char,
 ) -> c_int {
@@ -2526,6 +2745,12 @@ pub unsafe extern "C" fn tantivy_index_rollback(
 // Call this after processing search results to free all allocated memory.
 #[no_mangle]
 pub unsafe extern "C" fn tantivy_result_free(results: *mut TantivyResult, num_results: size_t) {
+    catch_ffi_panic(std::ptr::null_mut(), (), || unsafe {
+        tantivy_result_free_inner(results, num_results)
+    })
+}
+
+unsafe fn tantivy_result_free_inner(results: *mut TantivyResult, num_results: size_t) {
     if results.is_null() || num_results == 0 {
         return;
     }
@@ -2557,6 +2782,10 @@ pub unsafe extern "C" fn tantivy_result_free(results: *mut TantivyResult, num_re
 // - Frees: error string (owned by caller, allocated by FFI functions)
 #[no_mangle]
 pub unsafe extern "C" fn tantivy_error_free(error: *mut c_char) {
+    catch_ffi_panic(std::ptr::null_mut(), (), || unsafe { tantivy_error_free_inner(error) })
+}
+
+unsafe fn tantivy_error_free_inner(error: *mut c_char) {
     if !error.is_null() {
         let _ = CString::from_raw(error);
     }
@@ -2577,6 +2806,10 @@ pub unsafe extern "C" fn tantivy_error_free(error: *mut c_char) {
 // - Frees: string (owned by caller, allocated by tantivy_index_get_doc)
 #[no_mangle]
 pub unsafe extern "C" fn tantivy_string_free(s: *mut c_char) {
+    catch_ffi_panic(std::ptr::null_mut(), (), || unsafe { tantivy_string_free_inner(s) })
+}
+
+unsafe fn tantivy_string_free_inner(s: *mut c_char) {
     if !s.is_null() {
         let _ = CString::from_raw(s);
     }
@@ -2586,6 +2819,18 @@ pub unsafe extern "C" fn tantivy_string_free(s: *mut c_char) {
 // Missing documents are represented as empty strings in the array
 #[no_mangle]
 pub unsafe extern "C" fn tantivy_index_get_docs(
+    index: *mut TantivyIndexWrapper,
+    doc_ids: *const *const c_char,
+    num_ids: size_t,
+    num_results_out: *mut size_t,
+    error_out: *mut *mut c_char,
+) -> *mut *mut c_char {
+    catch_ffi_panic(error_out, std::ptr::null_mut(), || unsafe {
+        tantivy_index_get_docs_inner(index, doc_ids, num_ids, num_results_out, error_out)
+    })
+}
+
+unsafe fn tantivy_index_get_docs_inner(
     index: *mut TantivyIndexWrapper,
     doc_ids: *const *const c_char,
     num_ids: size_t,
@@ -2712,6 +2957,12 @@ pub unsafe extern "C" fn tantivy_index_get_docs(
 // Free multiple documents array
 #[no_mangle]
 pub unsafe extern "C" fn tantivy_docs_array_free(docs: *mut *mut c_char, num_docs: size_t) {
+    catch_ffi_panic(std::ptr::null_mut(), (), || unsafe {
+        tantivy_docs_array_free_inner(docs, num_docs)
+    })
+}
+
+unsafe fn tantivy_docs_array_free_inner(docs: *mut *mut c_char, num_docs: size_t) {
     if docs.is_null() || num_docs == 0 {
         return;
     }
@@ -2729,6 +2980,28 @@ pub unsafe extern "C" fn tantivy_docs_array_free(docs: *mut *mut c_char, num_doc
 // Returns an array of aggregation results sorted by count (descending)
 #[no_mangle]
 pub unsafe extern "C" fn tantivy_aggregate_terms(
+    index: *mut TantivyIndexWrapper,
+    field_name: *const c_char,
+    query: *const c_char,
+    limit: size_t,
+    results_out: *mut *mut TantivyAggregationResult,
+    num_results_out: *mut size_t,
+    error_out: *mut *mut c_char,
+) -> c_int {
+    catch_ffi_panic(error_out, -1, || unsafe {
+        tantivy_aggregate_terms_inner(
+            index,
+            field_name,
+            query,
+            limit,
+            results_out,
+            num_results_out,
+            error_out,
+        )
+    })
+}
+
+unsafe fn tantivy_aggregate_terms_inner(
     index: *mut TantivyIndexWrapper,
     field_name: *const c_char,
     query: *const c_char,
@@ -2869,6 +3142,15 @@ pub unsafe extern "C" fn tantivy_aggregation_results_free(
     results: *mut TantivyAggregationResult,
     num_results: size_t,
 ) {
+    catch_ffi_panic(std::ptr::null_mut(), (), || unsafe {
+        tantivy_aggregation_results_free_inner(results, num_results)
+    })
+}
+
+unsafe fn tantivy_aggregation_results_free_inner(
+    results: *mut TantivyAggregationResult,
+    num_results: size_t,
+) {
     if results.is_null() || num_results == 0 {
         return;
     }
@@ -2898,6 +3180,28 @@ fn convert_suggestions_to_results(
 // Autocomplete: Get suggestions for a prefix query
 #[no_mangle]
 pub unsafe extern "C" fn tantivy_autocomplete(
+    index: *mut TantivyIndexWrapper,
+    field: *const c_char,
+    prefix: *const c_char,
+    limit: size_t,
+    results_out: *mut *mut TantivySuggestion,
+    num_results_out: *mut size_t,
+    error_out: *mut *mut c_char,
+) -> c_int {
+    catch_ffi_panic(error_out, -1, || unsafe {
+        tantivy_autocomplete_inner(
+            index,
+            field,
+            prefix,
+            limit,
+            results_out,
+            num_results_out,
+            error_out,
+        )
+    })
+}
+
+unsafe fn tantivy_autocomplete_inner(
     index: *mut TantivyIndexWrapper,
     field: *const c_char,
     prefix: *const c_char,
@@ -3047,6 +3351,30 @@ pub unsafe extern "C" fn tantivy_did_you_mean(
     num_results_out: *mut size_t,
     error_out: *mut *mut c_char,
 ) -> c_int {
+    catch_ffi_panic(error_out, -1, || unsafe {
+        tantivy_did_you_mean_inner(
+            index,
+            field,
+            term,
+            distance,
+            limit,
+            results_out,
+            num_results_out,
+            error_out,
+        )
+    })
+}
+
+unsafe fn tantivy_did_you_mean_inner(
+    index: *mut TantivyIndexWrapper,
+    field: *const c_char,
+    term: *const c_char,
+    distance: c_int,
+    limit: size_t,
+    results_out: *mut *mut TantivySuggestion,
+    num_results_out: *mut size_t,
+    error_out: *mut *mut c_char,
+) -> c_int {
     if error_out.is_null() {
         eprintln!("[TANTIVY_FFI] error_out is NULL in tantivy_did_you_mean");
         return -1;
@@ -3168,6 +3496,12 @@ pub unsafe extern "C" fn tantivy_suggestions_free(
     results: *mut TantivySuggestion,
     num_results: size_t,
 ) {
+    catch_ffi_panic(std::ptr::null_mut(), (), || unsafe {
+        tantivy_suggestions_free_inner(results, num_results)
+    })
+}
+
+unsafe fn tantivy_suggestions_free_inner(results: *mut TantivySuggestion, num_results: size_t) {
     if results.is_null() || num_results == 0 {
         return;
     }
@@ -3186,6 +3520,10 @@ pub unsafe extern "C" fn tantivy_suggestions_free(
 // This is much more efficient than creating an index just to check availability
 #[no_mangle]
 pub unsafe extern "C" fn tantivy_ping() -> isize {
+    catch_ffi_panic(std::ptr::null_mut(), -1, || unsafe { tantivy_ping_inner() })
+}
+
+unsafe fn tantivy_ping_inner() -> isize {
     1
 }
 
@@ -3193,6 +3531,40 @@ pub unsafe extern "C" fn tantivy_ping() -> isize {
 mod tests {
     use super::*;
     use std::mem::{self, offset_of};
+
+    // Test-only FFI entry point that panics on purpose. It goes through the
+    // same `catch_ffi_panic` wrapper as every exported function.
+    #[no_mangle]
+    pub unsafe extern "C" fn tantivy_test_panic_through_guard(
+        error_out: *mut *mut c_char,
+    ) -> c_int {
+        catch_ffi_panic(error_out, -1, || panic!("intentional test panic"))
+    }
+
+    #[test]
+    fn test_exported_function_converts_panic_to_error() {
+        let mut error: *mut c_char = std::ptr::null_mut();
+        let error_out: *mut *mut c_char = &mut error;
+
+        let result = unsafe { tantivy_test_panic_through_guard(error_out) };
+
+        assert_eq!(result, -1);
+        assert!(!error.is_null(), "panic should set error_out");
+
+        let message = unsafe { CStr::from_ptr(error) }.to_string_lossy().into_owned();
+        assert!(message.contains("intentional test panic"), "unexpected panic message: {message}");
+
+        unsafe {
+            let _ = CString::from_raw(error);
+        }
+    }
+
+    #[test]
+    fn test_panic_guard_tolerates_null_error_out() {
+        let result = unsafe { tantivy_test_panic_through_guard(std::ptr::null_mut()) };
+
+        assert_eq!(result, -1);
+    }
 
     #[test]
     fn print_ffi_struct_layouts() {
