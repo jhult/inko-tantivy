@@ -426,7 +426,7 @@ fn pub tests(t: mut Tests) {
   t.test('TantivyConfig with default buffer sizes', fn (t) {
     match TantivyConfig.new('/tmp/tantivy-test') {
       case Ok(config) -> {
-        t.equal(config.json_buffer_size, 1_048_576)
+        t.equal(config.json_buffer_size, 67_108_864)
         t.equal(config.string_buffer_size, 4096)
       }
       case Error(_) -> t.true(false)
@@ -455,7 +455,7 @@ fn pub tests(t: mut Tests) {
       case Ok(config) -> {
         match config.with_string_buffer_size(8192) {
           case Ok(config2) -> {
-            t.equal(config2.json_buffer_size, 1_048_576)
+            t.equal(config2.json_buffer_size, 67_108_864)
             t.equal(config2.string_buffer_size, 8192)
           }
           case Error(_) -> t.true(false)
@@ -472,7 +472,7 @@ fn pub tests(t: mut Tests) {
       case Ok(_) -> t.true(false)
     }
 
-    match TantivyConfig.validate_json_buffer_size(101_000_001) {
+    match TantivyConfig.validate_json_buffer_size(1_000_000_001) {
       case Error(_) -> t.true(true)
       case Ok(_) -> t.true(false)
     }

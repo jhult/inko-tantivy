@@ -8,9 +8,12 @@
 # The struct layout constants are auto-generated from Rust code by build.rs
 #
 # Default buffer size for reading JSON from Tantivy
-# Increased to 1MB to handle large documents with many fields
-# If documents exceed this size, an error will be returned
-let pub DEFAULT_JSON_BUFFER_SIZE = 1_048_576 # 1MB
+#
+# This is an upper bound for scanning a document's JSON, not a preallocated
+# buffer. The default covers documents with several multi-megabyte fields;
+# documents accepted by add_doc can still be larger, so callers that index
+# very large documents should raise it with with_json_buffer_size.
+let pub DEFAULT_JSON_BUFFER_SIZE = 67_108_864 # 64MB
 
 # Default buffer size for reading individual string fields (doc IDs, highlights, etc.)
 # 4KB should be sufficient for most fields while preventing excessive truncation

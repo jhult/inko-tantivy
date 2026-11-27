@@ -6,6 +6,7 @@
 # These tests verify the system handles edge cases and boundary conditions gracefully.
 
 import helpers (cleanup_test_index, ffi_available, temp_index_path)
+import std.string (StringBuffer)
 import std.test (Tests)
 import tantivy.index_manager (TantivyIndexManager)
 import tantivy.types (TantivyConfig)
@@ -646,5 +647,131 @@ fn pub tests(t: mut Tests) {
         t.true(false)
       }
     }
+  })
+
+  t.test('Documents larger than the old 1MB default are readable', fn (t) {
+    let path = temp_index_path('edge-large-json')
+    let config = match TantivyConfig.new(path) {
+      case Ok(c) -> c
+      case Error(_) -> {
+        cleanup_test_index(path)
+
+        return
+      }
+    }
+    let mut manager = TantivyIndexManager.new(config)
+
+    match manager.open {
+      case Ok(_) -> {}
+      case Error(_) -> {
+        t.true(true)
+
+        let _ = manager.close
+
+        cleanup_test_index(path)
+
+        return
+      }
+    }
+
+    let mut chunk_buf = StringBuffer.new
+    let mut i = 0
+
+    while i < 100_000 {
+      chunk_buf.push('x')
+      i = i + 1
+    }
+
+    let chunk = chunk_buf.into_string
+    let mut buffer = StringBuffer.new
+    let mut j = 0
+
+    while j < 21 {
+      buffer.push(chunk)
+      j = j + 1
+    }
+
+    let large_value = buffer.into_string
+
+    match manager.add_doc('large-json-doc', [('body', large_value)]) {
+      case Ok(_) -> {}
+      case Error(_) -> t.true(false)
+    }
+
+    match manager.commit {
+      case Ok(_) -> {}
+      case Error(_) -> t.true(false)
+    }
+
+    match manager.get_doc('large-json-doc') {
+      case Ok(doc) -> t.true(doc.size > 1_048_576)
+      case Error(_) -> t.true(false)
+    }
+
+    let _ = manager.close
+
+    cleanup_test_index(path)
+  })
+
+  t.test('Oversized document JSON reports the json_buffer_size limit', fn (t) {
+    let path = temp_index_path('edge-small-json-buffer')
+    let config = match TantivyConfig.new(path) {
+      case Ok(c) -> c
+      case Error(_) -> {
+        cleanup_test_index(path)
+
+        return
+      }
+    }
+
+    let small_config = match config.with_json_buffer_size(1024) {
+      case Ok(c) -> c
+      case Error(_) -> {
+        cleanup_test_index(path)
+
+        return
+      }
+    }
+    let mut manager = TantivyIndexManager.new(small_config)
+
+    match manager.open {
+      case Ok(_) -> {}
+      case Error(_) -> {
+        t.true(true)
+
+        let _ = manager.close
+
+        cleanup_test_index(path)
+
+        return
+      }
+    }
+
+    let mut buffer = StringBuffer.new
+    let mut i = 0
+
+    while i < 2_000 {
+      buffer.push('x')
+      i = i + 1
+    }
+
+    match manager.add_doc('small-buffer-doc', [('body', buffer.into_string)]) {
+      case Ok(_) -> {}
+      case Error(_) -> t.true(false)
+    }
+
+    match manager.commit {
+      case Ok(_) -> {}
+      case Error(_) -> t.true(false)
+    }
+
+    match manager.get_doc('small-buffer-doc') {
+      case Ok(_) -> t.true(false)
+      case Error(e) -> t.true(e.contains?('json_buffer_size'))
+    }
+
+    let _ = manager.close
+
+    cleanup_test_index(path)
   })
 }

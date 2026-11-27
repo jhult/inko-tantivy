@@ -115,7 +115,7 @@ impl TantivyConfig {
   # - Writer memory: 100MB (handles typical document batches)
   # - Threads: 4 (balanced for multi-core systems)
   # - Schema: NULL (use default email schema)
-  # - JSON buffer: 1MB (handles large documents)
+  # - JSON buffer: 64MB (covers large documents with several max-size fields)
   # - String buffer: 4KB (sufficient for most fields)
   #
   # Use `with_*` methods to customize for your workload.
@@ -431,9 +431,9 @@ impl TantivyConfig {
       return Result.Error('json_buffer_size must be at least 1KB (1,024 bytes)')
     }
 
-    if bytes > 100_000_000 {
+    if bytes > 1_000_000_000 {
       return Result.Error(
-        'json_buffer_size must be at most 100MB (100,000,000 bytes)',
+        'json_buffer_size must be at most 1GB (1,000,000,000 bytes)',
       )
     }
 

@@ -268,7 +268,7 @@ fn pub get_doc(
 
         if truncated {
           Result.Error(
-            'Document exceeds maximum size (${json_buffer_size} bytes)',
+            'Document JSON exceeds the configured json_buffer_size (${json_buffer_size} bytes); increase it with with_json_buffer_size',
           )
         } else {
           Result.Ok(json_str)
@@ -359,6 +359,7 @@ fn pub get_docs(
         # Parse results from C array
         let num_results = read_usize(num_results_out_ptr)
         let mut documents = []
+        let mut oversized = false
 
         if num_results > 0 {
           let mut j = 0
@@ -376,8 +377,8 @@ fn pub get_docs(
               )
 
               if truncated {
-                # Return error indicator for truncated document
-                '{"error":"document_too_large"}'
+                oversized = true
+                ''
               } else {
                 json_str
               }
@@ -393,7 +394,13 @@ fn pub get_docs(
         # Free the results array (also frees individual strings)
         tantivy_docs_array_free(results_ptr, num_results as Int64)
 
-        Result.Ok(documents)
+        if oversized {
+          Result.Error(
+            'One or more document JSON payloads exceed the configured json_buffer_size (${json_buffer_size} bytes); increase it with with_json_buffer_size',
+          )
+        } else {
+          Result.Ok(documents)
+        }
       }
     }
   }
