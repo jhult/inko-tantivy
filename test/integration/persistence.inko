@@ -6,8 +6,25 @@
 
 import helpers (cleanup_test_index, ffi_available, temp_index_path)
 import std.test (Tests)
+import tantivy.index_lifecycle (TantivyIndexLifecycle)
 import tantivy.index_manager (TantivyIndexManager)
 import tantivy.types (TantivyConfig)
+
+# Open an index through a lifecycle that is dropped without calling close().
+# Returning from this function guarantees the lifecycle is out of scope.
+fn open_without_close(path: String) -> Bool {
+  match TantivyConfig.new(path) {
+    case Ok(config) -> {
+      let mut lifecycle = TantivyIndexLifecycle.new(config)
+
+      match lifecycle.open {
+        case Ok(_) -> true
+        case Error(_) -> false
+      }
+    }
+    case Error(_) -> false
+  }
+}
 
 fn pub tests(t: mut Tests) {
   if !ffi_available { return }
@@ -217,4 +234,33 @@ fn pub tests(t: mut Tests) {
 
     cleanup_test_index(path)
   })
+
+  t.test(
+    'Dropping a lifecycle without close releases the writer lock',
+    fn (t) {
+      let path = temp_index_path('lifecycle-drop')
+
+      t.true(open_without_close(path))
+
+      # Reopening acquires the writer lock. If the dropped lifecycle leaked its
+      # Rust wrapper, this fails because the first writer still holds the lock.
+      match TantivyConfig.new(path) {
+        case Ok(config) -> {
+          let mut lifecycle = TantivyIndexLifecycle.new(config)
+
+          match lifecycle.open {
+            case Ok(_) -> {
+              t.true(true)
+
+              let _ = lifecycle.close
+            }
+            case Error(_) -> t.false(true)
+          }
+        }
+        case Error(_) -> t.true(false)
+      }
+
+      cleanup_test_index(path)
+    },
+  )
 }

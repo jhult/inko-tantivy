@@ -8,6 +8,8 @@
 # and rolling back the Tantivy index.
 
 import pointer_helpers (is_null)
+import std.drop (Drop)
+import std.stdio (Stderr)
 import tantivy.ffi (
   tantivy_index_close, tantivy_index_commit, tantivy_index_open,
   tantivy_index_rollback,
@@ -171,5 +173,27 @@ impl TantivyIndexLifecycle {
   # Get the index config
   fn pub config -> ref TantivyConfig {
     @config
+  }
+}
+
+# Defense in depth: release the Rust wrapper (and its writer threads and
+# memory budgets) even when the caller forgets to call close().
+impl Drop for TantivyIndexLifecycle {
+  fn mut drop {
+    match @index {
+      case Some(_) -> {
+        match close {
+          case Ok(_) -> {}
+          case Error(e) -> {
+            Stderr.new.print(
+              '[TANTIVY_DROP] Warning: Failed to close index during '
+                + 'automatic cleanup. Consider calling close() explicitly. '
+                + 'Error: ${e}',
+            )
+          }
+        }
+      }
+      case None -> {}
+    }
   }
 }
