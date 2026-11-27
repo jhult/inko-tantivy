@@ -896,6 +896,40 @@ fn stored_field_first_str(
     doc.get_first(field)?.as_str().map(|value| value.to_string())
 }
 
+// Convert a stored field value to JSON, preserving its native type.
+fn doc_value_to_json(
+    field_value: &tantivy::schema::document::CompactDocValue<'_>,
+) -> Option<serde_json::Value> {
+    if let Some(text) = field_value.as_str() {
+        Some(serde_json::Value::String(text.to_string()))
+    } else if let Some(num) = field_value.as_i64() {
+        Some(serde_json::Value::Number(serde_json::Number::from(num)))
+    } else if let Some(num) = field_value.as_u64() {
+        Some(serde_json::Value::Number(serde_json::Number::from(num)))
+    } else if let Some(num) = field_value.as_f64() {
+        // f64 requires special handling for JSON
+        Some(
+            serde_json::Number::from_f64(num)
+                .map(serde_json::Value::Number)
+                .unwrap_or_else(|| serde_json::Value::String(num.to_string())),
+        )
+    } else if let Some(value) = field_value.as_bool() {
+        Some(serde_json::Value::Bool(value))
+    } else {
+        None
+    }
+}
+
+// Render a stored field value as the string form used by aggregations.
+fn doc_value_to_string(
+    field_value: &tantivy::schema::document::CompactDocValue<'_>,
+) -> Option<String> {
+    match doc_value_to_json(field_value)? {
+        serde_json::Value::String(text) => Some(text),
+        other => Some(other.to_string()),
+    }
+}
+
 // Helper: Convert a Tantivy document to a JSON Value
 //
 // Extracts all stored fields and preserves their native types (numbers, strings,
@@ -915,29 +949,8 @@ fn document_to_json_map(
         let (field, _entry) = field;
         let field_name = schema.get_field_name(field);
 
-        let values: Vec<serde_json::Value> = doc
-            .get_all(field)
-            .filter_map(|field_value| {
-                if let Some(text) = field_value.as_str() {
-                    Some(serde_json::Value::String(text.to_string()))
-                } else if let Some(num) = field_value.as_i64() {
-                    Some(serde_json::Value::Number(serde_json::Number::from(num)))
-                } else if let Some(num) = field_value.as_u64() {
-                    Some(serde_json::Value::Number(serde_json::Number::from(num)))
-                } else if let Some(num) = field_value.as_f64() {
-                    // f64 requires special handling for JSON
-                    Some(
-                        serde_json::Number::from_f64(num)
-                            .map(serde_json::Value::Number)
-                            .unwrap_or_else(|| serde_json::Value::String(num.to_string())),
-                    )
-                } else if let Some(b) = field_value.as_bool() {
-                    Some(serde_json::Value::Bool(b))
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let values: Vec<serde_json::Value> =
+            doc.get_all(field).filter_map(|value| doc_value_to_json(&value)).collect();
 
         match values.len() {
             0 => {}
@@ -1052,21 +1065,9 @@ fn aggregate_terms_scan(
         let doc = searcher.doc::<tantivy::TantivyDocument>(address)?;
 
         for value in doc.get_all(field) {
-            let key = if let Some(value) = value.as_str() {
-                value.to_string()
-            } else if let Some(value) = value.as_i64() {
-                value.to_string()
-            } else if let Some(value) = value.as_u64() {
-                value.to_string()
-            } else if let Some(value) = value.as_f64() {
-                value.to_string()
-            } else if let Some(value) = value.as_bool() {
-                value.to_string()
-            } else {
-                continue;
-            };
-
-            *counter.entry(key).or_insert(0) += 1;
+            if let Some(key) = doc_value_to_string(&value) {
+                *counter.entry(key).or_insert(0) += 1;
+            }
         }
     }
 

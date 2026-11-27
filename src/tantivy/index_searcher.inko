@@ -28,7 +28,7 @@ import tantivy.ffi (
 import tantivy.marshal (
   allocate_and_init_error, c_array_element_ptr, c_pointer_to_string_checked,
   check_ffi_error, read_optional_string_field, read_string_field,
-  string_to_c_buffer,
+  string_array_to_c_pointers, string_to_c_buffer,
 )
 import tantivy.types (
   TantivyAggregationResult, TantivyResult, TantivySuggestion,
@@ -160,15 +160,13 @@ fn pub search(
   # Allocate output pointers
   let results_out_storage = ByteArray.filled(with: 0, times: 8)
   let num_results_out_storage = ByteArray.filled(with: 0, times: 8)
-  let error_out_storage = ByteArray.filled(with: 0, times: 8)
+  let (_error_out_storage, error_out_ptr) = allocate_and_init_error
 
   let results_out_ptr = results_out_storage.pointer
   let num_results_out_ptr = num_results_out_storage.pointer
-  let error_out_ptr = error_out_storage.pointer
 
   write_usize(results_out_ptr, 0)
   write_usize(num_results_out_ptr, 0)
-  write_usize(error_out_ptr, 0)
 
   let result = tantivy_index_search(
     idx,
@@ -464,28 +462,10 @@ fn pub get_docs(
     }
   }
 
-  # Create array of C string pointers
+  # Convert the IDs to a C pointer array. The _ctx keeps the string buffers
+  # alive for the FFI call.
   let num_ids = doc_ids.size
-  let ids_array_size = num_ids * PTR_SIZE
-  let ids_array_buf = ByteArray.filled(with: 0, times: ids_array_size)
-
-  # Keep track of all string buffers so they stay alive during FFI call
-  let mut string_buffers = []
-
-  let mut i = 0
-
-  for doc_id in doc_ids {
-    let doc_id_buf = string_to_c_buffer(doc_id)
-
-    # Write pointer to the array
-    write_usize(
-      pointer_offset(ids_array_buf.pointer, i * PTR_SIZE),
-      doc_id_buf.pointer as Int,
-    )
-
-    string_buffers.push(doc_id_buf)
-    i = i + 1
-  }
+  let (ids_array_buf, _ctx) = string_array_to_c_pointers(doc_ids)
 
   let num_results_out_storage = ByteArray.filled(with: 0, times: 8)
   let (_error_out_storage, error_out_ptr) = allocate_and_init_error
