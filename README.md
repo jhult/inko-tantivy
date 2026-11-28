@@ -157,12 +157,6 @@ CI verifies the checked-in file is up to date.
 - **CMake** — `zstd-sys` is built with its `cmake` feature, including for
   cross-compilation
 - For cross-platform builds: **cargo-zigbuild** and **zig**
-- Windows cross-builds also need a MinGW-compatible C/C++ compiler for CMake.
-  Zig can be used for this through wrappers named
-  `x86_64-w64-mingw32-clang`/`x86_64-w64-mingw32-clang++` that run
-  `zig cc -target x86_64-windows-gnu`, with `CC_x86_64_pc_windows_gnu` and
-  `CXX_x86_64_pc_windows_gnu` pointing at them (see the `build-native` job in
-  `.github/workflows/ci.yml`)
 
 ### Option 1: Build Script (Local Platform)
 

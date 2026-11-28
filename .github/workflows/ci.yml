@@ -221,30 +221,6 @@ jobs:
         run: |
           apt-get update -y && apt-get install -y --no-install-recommends --no-install-suggests cmake
 
-      # zstd-sys builds zstd via CMake, which asks cc-rs for a C compiler. For
-      # windows-gnu targets cc-rs looks for a MinGW compiler such as
-      # x86_64-w64-mingw32-gcc, which this image does not ship. Provide
-      # wrappers around Zig so the C code is built with the same toolchain that
-      # cargo-zigbuild uses for linking.
-      #
-      # The wrappers must use the `-w64-mingw32-clang`/`-clang++` suffix: cc-rs
-      # treats names matching that pattern as self-contained cross toolchains and
-      # therefore does not append `--target=<rust triple>`, which Zig rejects.
-      - name: Install MinGW Compiler Wrappers (Windows)
-        if: matrix.target == 'x86_64-pc-windows-gnu'
-        run: |
-          cat > /usr/local/bin/x86_64-w64-mingw32-clang <<'EOF'
-          #!/bin/sh
-          exec zig cc -target x86_64-windows-gnu "$@"
-          EOF
-          cat > /usr/local/bin/x86_64-w64-mingw32-clang++ <<'EOF'
-          #!/bin/sh
-          exec zig c++ -target x86_64-windows-gnu "$@"
-          EOF
-          chmod +x /usr/local/bin/x86_64-w64-mingw32-clang /usr/local/bin/x86_64-w64-mingw32-clang++
-          echo "CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-clang" >> "$GITHUB_ENV"
-          echo "CXX_x86_64_pc_windows_gnu=x86_64-w64-mingw32-clang++" >> "$GITHUB_ENV"
-
       - name: Install clippy and rustfmt
         run: rustup component add clippy rustfmt
 
@@ -261,10 +237,15 @@ jobs:
         run: |
           cargo test
 
+      # Run clippy through cargo-zigbuild rather than plain `cargo clippy`.
+      # zstd-sys builds zstd through CMake, which asks cc-rs for a C compiler;
+      # only cargo-zigbuild exports CC_<target>/CXX_<target> pointing at zig.
+      # Plain cargo falls back to the target's GNU prefix (for example
+      # aarch64-linux-gnu-gcc), which the image does not ship.
       - name: Run cargo clippy
         working-directory: native/tantivy-c
         run: |
-          cargo clippy --target ${{ matrix.target }} -- -D warnings
+          cargo-zigbuild clippy --target ${{ matrix.target }} -- -D warnings
 
       - name: Build Rust cdylib
         working-directory: native/tantivy-c
