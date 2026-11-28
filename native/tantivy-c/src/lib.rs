@@ -462,16 +462,14 @@ fn validate_open_config(
     writer_memory_budget: usize,
     reader_memory_budget: usize,
 ) -> Result<(), String> {
-    if num_threads < 1 || num_threads > MAX_NUM_THREADS {
+    if !(1..=MAX_NUM_THREADS).contains(&num_threads) {
         return Err(format!(
             "num_threads must be between 1 and {}, got {}",
             MAX_NUM_THREADS, num_threads
         ));
     }
 
-    if writer_memory_budget < MIN_WRITER_MEMORY_BUDGET
-        || writer_memory_budget > MAX_WRITER_MEMORY_BUDGET
-    {
+    if !(MIN_WRITER_MEMORY_BUDGET..=MAX_WRITER_MEMORY_BUDGET).contains(&writer_memory_budget) {
         return Err(format!(
             "writer_memory_budget_bytes must be between {} and {} bytes, got {}",
             MIN_WRITER_MEMORY_BUDGET, MAX_WRITER_MEMORY_BUDGET, writer_memory_budget
@@ -1004,10 +1002,8 @@ fn doc_value_to_json(
                 .map(serde_json::Value::Number)
                 .unwrap_or_else(|| serde_json::Value::String(num.to_string())),
         )
-    } else if let Some(value) = field_value.as_bool() {
-        Some(serde_json::Value::Bool(value))
     } else {
-        None
+        field_value.as_bool().map(serde_json::Value::Bool)
     }
 }
 
@@ -2233,6 +2229,7 @@ pub unsafe extern "C" fn tantivy_index_search_prefix(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn tantivy_index_search_prefix_inner(
     index: *mut TantivyIndexWrapper,
     field: *const c_char,
@@ -2344,6 +2341,7 @@ pub unsafe extern "C" fn tantivy_index_search_fuzzy(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn tantivy_index_search_fuzzy_inner(
     index: *mut TantivyIndexWrapper,
     field: *const c_char,
@@ -3424,6 +3422,7 @@ pub unsafe extern "C" fn tantivy_did_you_mean(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn tantivy_did_you_mean_inner(
     index: *mut TantivyIndexWrapper,
     field: *const c_char,
